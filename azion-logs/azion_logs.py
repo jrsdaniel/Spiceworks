@@ -132,7 +132,7 @@ def fmt_ts(t: dt.datetime) -> str:
 # Como a API quer as datas do filtro. Detectado/salvo pelo comando `doctor`.
 TS_STYLES = {"iso": "%Y-%m-%dT%H:%M:%S", "isoz": "%Y-%m-%dT%H:%M:%SZ", "space": "%Y-%m-%d %H:%M:%S",
              "isoms": "%Y-%m-%dT%H:%M:%S.000Z"}
-API_TS = {"style": "iso", "shift_hours": 0, "max_fields": 30, "url": None, "http_dataset": None}
+API_TS = {"style": "iso", "shift_hours": 0, "max_fields": 30, "url": None, "http_dataset": None, "client_id": None}
 
 
 def api_ts(t: dt.datetime, shift=True) -> str:
@@ -152,6 +152,8 @@ def load_config():
             API_TS.update(json.load(f).get("api_ts", {}))
     except (OSError, ValueError):
         pass
+    if os.environ.get("AZION_CLIENT_ID"):
+        API_TS["client_id"] = os.environ["AZION_CLIENT_ID"]
     if os.environ.get("AZION_TS_STYLE"):
         API_TS["style"] = os.environ["AZION_TS_STYLE"]
     if os.environ.get("AZION_TS_SHIFT_HOURS"):
@@ -485,6 +487,9 @@ def build_filter(schema: Schema, dataset: str, begin: dt.datetime, end: dt.datet
     """Retorna 1+ filtros. Se o schema não suportar 'or', gera um filtro por termo OR."""
     rb, re_ = range_names(schema, dataset, "ts")
     base: dict = {"tsRange": {rb: api_ts(begin), re_: api_ts(end)}}
+    cid = API_TS.get("client_id")
+    if cid and schema.available and "Eq" in schema.filter_ops(dataset).get("clientId", {}):
+        base["clientIdEq"] = cid
     extra_and: dict = {}
     for w in where:
         k, v = parse_condition(w, schema, dataset)
@@ -975,8 +980,18 @@ def cmd_doctor(args):
     local = dt.datetime.now().astimezone()
     print(f"Agora: {fmt_ts(now)} UTC  ({local.strftime('%H:%M:%S %Z')} no seu PC)")
 
-    def probe(client, ds, rb, re_, style, begin, end, limit=1, extra="", fields="ts host requestId", order=True):
+    if args.client_id:
+        API_TS["client_id"] = args.client_id.strip()
+    cid = API_TS.get("client_id")
+    if cid:
+        print(f"Client ID usado nos filtros: {cid}")
+
+    def probe(client, ds, rb, re_, style, begin, end, limit=1, extra="", fields="ts host requestId", order=True,
+              use_cid=True):
         fmt = TS_STYLES[style]
+        c = API_TS.get("client_id")
+        if use_cid and c and ', clientIdEq' not in extra:
+            extra = f', clientIdEq: "{c}"' + extra
         q = ('query { %s(limit: %d, filter: {tsRange: {%s: "%s", %s: "%s"}%s}%s) { %s } }'
              % (ds, limit, rb, begin.strftime(fmt), re_, end.strftime(fmt), extra,
                 ", orderBy: [ts_DESC]" if order else "", fields))
@@ -1007,6 +1022,12 @@ def cmd_doctor(args):
             rb, re_ = range_names(sch, ds, "ts")
             for label, b, e in windows:
                 rows, err = probe(client, ds, rb, re_, "iso", b, e)
+                if cid and not err and not rows:
+                    r_nc, e_nc = probe(client, ds, rb, re_, "iso", b, e, use_cid=False)
+                    if r_nc:
+                        print(f"     {ds:16s} {label:14s} vazio com clientId={cid}, mas TEM eventos sem ele")
+                        rows, err = r_nc, None
+                        API_TS["client_id"] = None
                 if err:
                     rows, err2 = probe(client, ds, rb, re_, "iso", b, e, order=False)
                     if err2:
@@ -1059,7 +1080,7 @@ def cmd_doctor(args):
     print(f"   {limit_ok} campos: ok")
     API_TS["max_fields"] = limit_ok
     save_config()
-    print(f"\n   Ajustes salvos em {config_path()}:\n   endpoint={url}  dataset={ds}  formato={style_ok}  "
+    print(f"\n   Ajustes salvos em {config_path()}:\n   endpoint={url}  dataset={ds}  clientId={API_TS.get('client_id') or '-'}  formato={style_ok}  "
           f"deslocamento={shift:+g} h  máx. campos={limit_ok}")
 
     sb = lambda t: t + dt.timedelta(hours=shift)
@@ -1812,6 +1833,7 @@ in: "status in 403,429".  range: "status range 400..499".""")
 
     sp = sub.add_parser("doctor", help="Diagnóstico: conexão, fuso/formato de data, volume e hosts")
     sp.add_argument("--host", help="Host para verificar (ex.: share.linx.com.br)")
+    sp.add_argument("--client-id", help="Client ID da conta (console: menu da conta → Account Settings)")
     sp.set_defaults(func=cmd_doctor)
 
     sp = sub.add_parser("dashboard", help="Abre um dashboard local no navegador")
