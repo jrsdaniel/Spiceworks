@@ -1,0 +1,101 @@
+# azion-logs: leitura automatizada dos Real-Time Events da Azion
+
+CLI em Python (sem dependências) que consulta a API GraphQL de eventos da Azion. Ela faz o mesmo que a tela **Real-Time Events → Add filter** (todos os campos e operadores), só que por script, e **cruza IP, Request ID, Host, URI e Edge Application** para mostrar qual regra está bloqueando: WAF, rate limit, firewall/network list, erro de origem.
+
+## Configuração
+
+```bash
+export AZION_TOKEN="seu_personal_token"   # Console → Account menu → Personal Tokens
+# opcional, se a sua conta usar outro endpoint:
+export AZION_GRAPHQL_URL="https://api.azion.com/v4/events/graphql"
+```
+
+Por padrão, a ferramenta tenta `https://api.azion.com/v4/events/graphql` e, se não der certo, `https://api.azionapi.net/events/graphql`.
+Os horários são em **UTC**. `-s/--since` aceita `15m`, `2h`, `7d` ou uma data ISO.
+
+## 1. Descobrir campos e operadores (lidos da própria API)
+
+```bash
+python3 azion_logs.py schema               # todos os datasets
+python3 azion_logs.py schema httpEvents    # cada campo + operadores aceitos
+python3 azion_logs.py schema --json > schema.json
+```
+
+Os campos e operadores vêm da introspection do GraphQL da sua conta, guardada em cache por 24 h em `~/.cache/azion_logs`. Quando a Azion acrescenta um campo, ele já aparece aqui. Os filtros também são validados contra esse schema antes do envio.
+
+## 2. Consulta livre
+
+Formato da condição: `"<campo> <operador> <valor>"`
+
+| Operador | Exemplo |
+|---|---|
+| `eq` / `ne` (`=` `!=`) | `"status eq 403"` |
+| `in` / `notIn` | `"status in 403,429"` |
+| `like` / `ilike` / `notLike` (`%` = coringa) | `"requestUri like %/login%"` |
+| `gt` `gte` `lt` `lte` (`>` `>=` `<` `<=`) | `"requestTime gte 2"` |
+| `range` | `"status range 400..499"` |
+| `isNull` | `"wafMatch isnull false"` |
+
+```bash
+# AND: repita -w
+python3 azion_logs.py query -s 30m -w "status eq 403" -w "host like %fiscalflow%"
+# OR: repita --any
+python3 azion_logs.py query -s 2h --any "status eq 429" --any "wafBlock eq 1" -f csv -o bloqueios.csv
+# outros datasets e campos específicos
+python3 azion_logs.py query -d edgeFunctionsEvents -s 1h --fields ts,requestId,functionId
+```
+
+Formatos de saída: `table` (padrão), `json`, `jsonl`, `csv`. Use `-v` para ver a query GraphQL enviada.
+A paginação é automática por janela de tempo, até `--max` eventos.
+
+## 3. Rastrear um IP, Request ID, Host ou URI
+
+```bash
+python3 azion_logs.py trace --request-id 246476cb25a7199c314...
+python3 azion_logs.py trace --ip 200.248.78.99 -s 24h
+python3 azion_logs.py trace --host api-evo.fiscalflow.com.br --uri /client/CheckClient -s 6h
+```
+
+O comando procura em **todos os datasets** que aceitam aquele filtro: HTTP, Functions, Cache e outros. Ele mostra um resumo (IPs, hosts, status, Edge Apps, regras WAF) e, para cada evento, a categoria do bloqueio e o motivo. Com `--request-id`, mostra todos os campos e o detalhe do `wafMatch` (regra, zona e valor).
+
+## 4. Relatório de bloqueios: quem está bloqueando e por quê
+
+```bash
+python3 azion_logs.py blocks -s 6h -o relatorio.md --csv bloqueios.csv --raw brutos.jsonl
+python3 azion_logs.py blocks -s 24h --host api-evo.fiscalflow.com.br
+python3 azion_logs.py blocks -i brutos.jsonl            # reanalisar offline, sem API
+```
+
+O relatório tem 10 seções: categorias de bloqueio, **regras WAF que mais disparam** (com hosts, quantidade de IPs e exemplo de match), IPs mais bloqueados, **cruzamento IP × Host × Regra**, hosts, URIs, Edge Applications, país/ASN, user-agents e uma amostra de Request IDs para usar no `trace`.
+
+Como cada evento é classificado:
+
+| Categoria | Critério |
+|---|---|
+| WAF - bloqueado | `wafBlock=1` ou `wafTotalBlocked>0` (regras extraídas de `wafMatch`) |
+| WAF - learning (bloquearia) | `wafLearning=1` com match (modo aprendizado) |
+| Rate limit (429) | status 429 |
+| Firewall - Drop (444) | status 444 |
+| 403 sem WAF | 403 sem match de WAF → Firewall Rules Engine (Deny), Network List, geobloqueio |
+| Erro de origem / edge (5xx) | 5xx com ou sem `upstreamStatus` |
+
+> Dica: uma regra WAF que dispara para **muitos IPs diferentes** em hosts legítimos costuma ser falso positivo, e vale avaliar uma exceção para regra + path. Poucos IPs costuma indicar ataque real.
+
+## 5. Acompanhar em tempo real
+
+```bash
+python3 azion_logs.py tail --blocks-only                 # só bloqueios, a cada 15 s
+python3 azion_logs.py tail -w "host eq www.site.com" -f jsonl >> eventos.jsonl
+```
+
+## Automação (cron)
+
+```cron
+0 * * * * AZION_TOKEN=xxx python3 /opt/azion-logs/azion_logs.py blocks -s 1h -o /var/log/azion/bloqueios-$(date +\%Y\%m\%d\%H).md --csv /var/log/azion/bloqueios-$(date +\%Y\%m\%d\%H).csv
+```
+
+## Observações
+
+- Se a introspection estiver desativada na sua conta, use `--no-introspection`. A ferramenta passa a usar os campos que aparecem no console, mas não consegue validar os filtros antes do envio.
+- O formato do `wafMatch` é interpretado de forma tolerante (`{"<regra>", "<zona>", "<valor>"}`). Se os IDs de regra saírem errados, rode `trace --request-id ... --detail` e ajuste `waf_rules()` no código.
+- O mapeamento das categorias (429 = rate limit, 403 sem WAF = firewall/network list) é uma heurística baseada nos comportamentos padrão da Azion. Se você configurou status personalizados no firewall, ajuste `classify()`.
