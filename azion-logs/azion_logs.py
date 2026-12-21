@@ -130,6 +130,41 @@ def fmt_ts(t: dt.datetime) -> str:
     return t.strftime("%Y-%m-%dT%H:%M:%S")
 
 
+# Como a API quer as datas do filtro. Detectado/salvo pelo comando `doctor`.
+TS_STYLES = {"iso": "%Y-%m-%dT%H:%M:%S", "isoz": "%Y-%m-%dT%H:%M:%SZ", "space": "%Y-%m-%d %H:%M:%S",
+             "isoms": "%Y-%m-%dT%H:%M:%S.000Z"}
+API_TS = {"style": "iso", "shift_hours": 0}
+
+
+def api_ts(t: dt.datetime, shift=True) -> str:
+    """Data UTC -> texto no formato/fuso que a API espera."""
+    if shift and API_TS["shift_hours"]:
+        t = t + dt.timedelta(hours=API_TS["shift_hours"])
+    return t.strftime(TS_STYLES.get(API_TS["style"], TS_STYLES["iso"]))
+
+
+def config_path() -> str:
+    return os.path.join(CACHE_DIR, "config.json")
+
+
+def load_config():
+    try:
+        with open(config_path()) as f:
+            API_TS.update(json.load(f).get("api_ts", {}))
+    except (OSError, ValueError):
+        pass
+    if os.environ.get("AZION_TS_STYLE"):
+        API_TS["style"] = os.environ["AZION_TS_STYLE"]
+    if os.environ.get("AZION_TS_SHIFT_HOURS"):
+        API_TS["shift_hours"] = float(os.environ["AZION_TS_SHIFT_HOURS"])
+
+
+def save_config():
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    with open(config_path(), "w") as f:
+        json.dump({"api_ts": API_TS}, f, indent=2)
+
+
 def parse_event_ts(v) -> dt.datetime | None:
     if not v:
         return None
@@ -423,13 +458,13 @@ def parse_condition(expr: str, schema: Schema, dataset: str) -> tuple[str, objec
             scalar = "String"
         a, b = (coerce_scalar(p, scalar) for p in parts)
         if field == "ts":
-            a, b = fmt_ts(parse_time(str(a), utcnow())), fmt_ts(parse_time(str(b), utcnow()))
+            a, b = api_ts(parse_time(str(a), utcnow())), api_ts(parse_time(str(b), utcnow()))
         return key, {names[0]: a, names[1]: b}
     if op == "IsNull":
         return key, coerce_scalar(value or "true", "Boolean")
     scalar = unwrap(gtype)[1] if gtype else None
     if field == "ts":
-        return key, fmt_ts(parse_time(value.strip().strip("\"'"), utcnow()))
+        return key, api_ts(parse_time(value.strip().strip("\"'"), utcnow()))
     return key, coerce_scalar(value, scalar)
 
 
@@ -448,7 +483,7 @@ def build_filter(schema: Schema, dataset: str, begin: dt.datetime, end: dt.datet
                  where: list[str], any_of: list[str]) -> list[dict]:
     """Retorna 1+ filtros. Se o schema não suportar 'or', gera um filtro por termo OR."""
     rb, re_ = range_names(schema, dataset, "ts")
-    base: dict = {"tsRange": {rb: fmt_ts(begin), re_: fmt_ts(end)}}
+    base: dict = {"tsRange": {rb: api_ts(begin), re_: api_ts(end)}}
     extra_and: dict = {}
     for w in where:
         k, v = parse_condition(w, schema, dataset)
@@ -554,19 +589,24 @@ def fetch(client: Client, schema: Schema, dataset: str, filters: list[dict], col
             kb, ke = list(rng)[:2]
             rng = _RangeView(rng, kb, ke)
             if newest_first:
-                nxt = fmt_ts(lt)
+                nxt = api_ts(lt, shift=False)
                 if nxt == rng["end"] and new == 0:
-                    nxt = fmt_ts(lt - dt.timedelta(seconds=1))
+                    nxt = api_ts(lt - dt.timedelta(seconds=1), shift=False)
                     log(f"[aviso] mais de {lim} eventos no segundo {last}; parte pode ser pulada. Reduza o filtro ou aumente --page-size.")
                 rng["end"] = nxt
             else:
-                nxt = fmt_ts(lt)
+                nxt = api_ts(lt, shift=False)
                 if nxt == rng["begin"] and new == 0:
-                    nxt = fmt_ts(lt + dt.timedelta(seconds=1))
+                    nxt = api_ts(lt + dt.timedelta(seconds=1), shift=False)
                 rng["begin"] = nxt
             if rng["begin"] >= rng["end"]:
                 break
             log(f"  ... {len(rows)} eventos lidos, continuando até {rng['end' if newest_first else 'begin']}")
+    if API_TS["shift_hours"]:  # devolve sempre em UTC
+        for r in rows:
+            t = parse_event_ts(r.get("ts"))
+            if t:
+                r["ts"] = fmt_ts(t - dt.timedelta(hours=API_TS["shift_hours"]))
     rows.sort(key=lambda r: str(r.get("ts", "")), reverse=newest_first)
     return rows[:max_rows] if len(filters) == 1 else rows
 
@@ -911,6 +951,91 @@ def time_window(args):
     if begin >= end:
         raise SystemExit("--since precisa ser anterior a --until")
     return begin, end
+
+
+def cmd_doctor(args):
+    """Diagnóstico: conexão, formato/fuso das datas, volume de eventos e nomes de host."""
+    client = get_client(args)
+    schema = load_schema(client, refresh=True)
+    if not schema.available:
+        raise SystemExit("Não consegui ler o schema da API (introspection).")
+    ds = schema.http_dataset
+    rb, re_ = range_names(schema, ds, "ts")
+    now = utcnow()
+    local = dt.datetime.now().astimezone()
+    print(f"Dataset HTTP: {ds}   ·   agora: {fmt_ts(now)} UTC  ({local.strftime('%H:%M:%S %Z')} no seu PC)")
+    print(f"Campos do intervalo de tempo: tsRange {{{rb}, {re_}}}")
+
+    def probe(style, begin, end, limit=1, extra="", fields="ts host requestId"):
+        fmt = TS_STYLES[style]
+        q = ('query { %s(limit: %d, filter: {tsRange: {%s: "%s", %s: "%s"}%s}, orderBy: [ts_DESC]) { %s } }'
+             % (ds, limit, rb, begin.strftime(fmt), re_, end.strftime(fmt), extra, fields))
+        try:
+            return client.execute(q).get(ds) or [], None
+        except GraphQLError as e:
+            return None, str(e)
+
+    print("\n1) Formato de data aceito e evento mais recente (janela larga de 3 dias):")
+    found = None
+    for style in TS_STYLES:
+        rows, err = probe(style, now - dt.timedelta(days=2), now + dt.timedelta(days=1))
+        if err:
+            print(f"   {style:6s} erro: {short(err, 110)}")
+        else:
+            print(f"   {style:6s} ok, {len(rows)} evento(s)" + (f" · mais recente ts={rows[0].get('ts')} host={rows[0].get('host')}" if rows else ""))
+            if rows and not found:
+                found = (style, rows[0])
+    if not found:
+        print("\n   Nenhum evento em 3 dias com nenhum formato. Verifique se o token é da conta/cliente certo"
+              " e se este dataset é o mesmo da tela 'HTTP Requests' do console.")
+        print("   Datasets disponíveis:", ", ".join(sorted(schema.datasets)))
+        return
+    style, last = found
+    lt = parse_event_ts(last.get("ts"))
+    diff_h = (lt - now).total_seconds() / 3600 if lt else 0
+    shift = round(diff_h * 2) / 2 if abs(diff_h) >= 0.75 else 0
+    print(f"\n2) Fuso: evento mais recente está {diff_h:+.2f} h em relação ao UTC atual.")
+    if shift:
+        print(f"   → a API parece usar horário deslocado em {shift:+g} h; vou compensar.")
+    else:
+        print("   → a API usa UTC (ok).")
+    API_TS.update(style=style, shift_hours=shift)
+    save_config()
+    print(f"   Ajuste salvo em {config_path()}: formato={style}, deslocamento={shift:+g} h")
+
+    print("\n3) Volume na última 1 h (amostra de até 1000 eventos):")
+    b, e = now - dt.timedelta(hours=1), now
+    if shift:
+        b, e = b + dt.timedelta(hours=shift), e + dt.timedelta(hours=shift)
+    rows, err = probe(style, b, e, limit=1000)
+    if err:
+        print("   erro:", err)
+        return
+    hosts = collections.Counter(r.get("host") for r in rows)
+    print(f"   {len(rows)} evento(s){' (amostra limitada)' if len(rows) == 1000 else ''}; hosts mais frequentes:")
+    for h, n in hosts.most_common(10):
+        print(f"     {n:6d}  {h}")
+
+    if args.host:
+        want = args.host.strip().lower()
+        print(f"\n4) Host '{args.host}':")
+        for label, extra in (("igual (eq)", f', hostEq: "{args.host}"'),
+                             ("contém (ilike)", f', hostIlike: "%{args.host}%"')):
+            r2, err = probe(style, b - dt.timedelta(hours=23), e, limit=5, extra=extra)
+            print(f"   {label:15s}: " + (f"erro {short(err, 100)}" if err else f"{len(r2)} evento(s) nas últimas 24 h"
+                                          + (f" · ex.: {r2[0].get('host')} {r2[0].get('ts')}" if r2 else "")))
+        part = want.split(".")[0]
+        r3, err = probe(style, b - dt.timedelta(hours=23), e, limit=1000, extra=f', hostIlike: "%{part}%"')
+        if r3:
+            print(f"   hosts com '{part}' nas últimas 24 h:")
+            for h, n in collections.Counter(r.get("host") for r in r3).most_common(10):
+                print(f"     {n:6d}  {h}")
+        if "sslServerName" in schema.filter_ops(ds):
+            r4, _ = probe(style, b - dt.timedelta(hours=23), e, limit=5, extra=f', sslServerNameIlike: "%{args.host}%"',
+                          fields="ts host sslServerName")
+            if r4:
+                print(f"   por sslServerName: {len(r4)} evento(s) · ex.: host={r4[0].get('host')} sni={r4[0].get('sslServerName')}")
+    print("\nPronto. Rode o dashboard de novo; o ajuste de data é usado automaticamente.")
 
 
 def cmd_schema(args):
@@ -1489,6 +1614,7 @@ def main(argv=None):
         description="Leitura automatizada dos Real-Time Events da Azion (GraphQL).",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Exemplos:
+  azion_logs.py doctor --host www.site.com   # diagnóstico (rode primeiro)
   azion_logs.py schema                       # lista datasets
   azion_logs.py schema http                  # campos + operadores do dataset HTTP
   azion_logs.py query -s 30m -w "status eq 403" -w "host like %api%"
@@ -1573,6 +1699,10 @@ in: "status in 403,429".  range: "status range 400..499".""")
     common(sp, window=False)
     sp.set_defaults(func=cmd_tail)
 
+    sp = sub.add_parser("doctor", help="Diagnóstico: conexão, fuso/formato de data, volume e hosts")
+    sp.add_argument("--host", help="Host para verificar (ex.: share.linx.com.br)")
+    sp.set_defaults(func=cmd_doctor)
+
     sp = sub.add_parser("dashboard", help="Abre um dashboard local no navegador")
     sp.add_argument("--port", type=int, default=8080)
     sp.add_argument("--no-browser", action="store_true", help="Não abre o navegador automaticamente")
@@ -1581,6 +1711,7 @@ in: "status in 403,429".  range: "status range 400..499".""")
     sp.set_defaults(func=cmd_dashboard)
 
     args = p.parse_args(argv)
+    load_config()
     try:
         args.func(args)
     except GraphQLError as e:

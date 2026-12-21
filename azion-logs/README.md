@@ -22,6 +22,14 @@ export AZION_GRAPHQL_URL="https://api.azion.com/v4/events/graphql"
 Por padrão, a ferramenta tenta `https://api.azion.com/v4/events/graphql` e, se não der certo, `https://api.azionapi.net/events/graphql`.
 Os horários são em **UTC**. `-s/--since` aceita `15m`, `2h`, `7d` ou uma data ISO.
 
+## 0. Diagnóstico (rode primeiro, e sempre que vier vazio)
+
+```bash
+python3 azion_logs.py doctor --host share.linx.com.br
+```
+
+O `doctor` testa a conexão e descobre o **formato e o fuso de data** que a API da sua conta usa, salvando o ajuste em `~/.cache/azion_logs/config.json`; todos os comandos passam a usá-lo. Ele também mostra o volume da última hora, os hosts mais frequentes e se o host informado existe (busca exata e parcial), com os nomes parecidos encontrados.
+
 ## 1. Descobrir campos e operadores (lidos da própria API)
 
 O nome do dataset de requisições HTTP muda conforme a versão da plataforma: `httpEvents` em contas antigas, `workloadEvents` nas novas. A ferramenta detecta qual existe na sua conta. Para forçar um, use `export AZION_HTTP_DATASET=nome`.
