@@ -171,7 +171,8 @@ table.ev tbody tr:hover td { background: var(--surface-2); }
 
     <div class="grid2">
       <section class="panel"><h2>Onde a conexão encerrou</h2><div id="rkEnd"></div></section>
-      <section class="panel"><h2>Regras aplicadas</h2><div id="rkRule"></div></section>
+      <section class="panel"><h2>Bloqueado por (regra responsável)</h2><div id="rkBlock"></div></section>
+      <section class="panel"><h2>Regras executadas (stacktrace / WAF)</h2><div id="rkRule"></div></section>
       <section class="panel"><h2>Hosts</h2><div id="rkHost"></div></section>
       <section class="panel"><h2>IPs de origem</h2><div id="rkIp"></div></section>
       <section class="panel"><h2>Origin da aplicação (upstream)</h2><div id="rkOrigin"></div></section>
@@ -404,7 +405,7 @@ function analyze(e) {
 
   if (wafBlocked) { group = "WAF bloqueou"; reason = `WAF bloqueou: regra(s) ${rules.join(",") || "-"}${fam}`; }
   else if (botBlock) { group = "Bot Manager"; reason = `Bot Manager: ação ${bot.action}`; }
-  else if (st === 429) { group = "Rate limit (429)"; reason = fwRules.length ? `Rate limit: ${fwRules.join(", ")}` : "Rate limit (Firewall: limite de requisições)"; if (!fwRules.length) applied.push("Firewall: Rate limit"); }
+  else if (st === 429) { group = "Rate limit (429)"; reason = fwRules.length ? `Rate limit: ${(fwRules.filter(r => /rate|limit/i.test(r)).length ? fwRules.filter(r => /rate|limit/i.test(r)) : fwRules).join(", ")}` : "Rate limit (Firewall: limite de requisições)"; if (!fwRules.length) applied.push("Firewall: Rate limit"); }
   else if (st === 444) { group = "Drop / Recusado (4xx)"; reason = "Firewall: Drop (444)"; applied.push("Firewall: Drop"); }
   else if (st === 403 && rules.length) { group = "WAF bloqueou"; reason = `WAF: regra(s) ${rules.join(",")}${fam}`; }
   else if (st === 403 && !upAddr) { group = "Firewall / Network List (403)"; if (fwRules.length) reason = `403 na Azion: Firewall ${fwRules.join(", ")}`; else { reason = "403 gerado na Azion sem WAF: Firewall (Deny), Network List ou geobloqueio"; applied.push("Firewall: Deny / Network List / geo"); } }
@@ -437,6 +438,39 @@ function analyze(e) {
   else { end = "Indeterminado"; endWhy = "evento sem status HTTP (ex.: só Bot Manager ou Function)"; }
 
   if (!group) group = "";
+
+  // ---- regra responsável pelo bloqueio + sugestão de correção
+  const pick = (list, re) => { const f = list.filter(r => re.test(r)); return f.length ? f : list; };
+  const fwTxt = list => list.map(r => `Firewall: ${r}`).join(" + ");
+  const wafZone = det.length ? det.map(d => d.replace(/^rule:?\s*/i, "")).join("; ") : "";
+  const noStack = "regra não identificada: cole o Stack Trace do More Details";
+  let blockedBy = "", fix = "";
+  if (wafBlocked || (st === 403 && rules.length)) {
+    blockedBy = `WAF: regra ${rules.join(", ") || "?"}${fam}` + (fwRules.length ? ` (via Firewall: ${pick(fwRules, /waf/i).join(", ")})` : "");
+    fix = `Se for falso positivo: no WAF, criar Allowed Rule para a(s) regra(s) ${rules.join(", ") || "?"}${wafZone ? ` (${wafZone})` : ""} limitada ao path ${String(e.requestUri || "").split("?")[0] || "afetado"}. Se for ataque real, manter.`;
+  } else if (botBlock) {
+    blockedBy = `Bot Manager: ação ${bot.action}${bot.matchedRules ? ` (regras ${bot.matchedRules})` : ""}` + (fwRules.length ? ` · Firewall: ${fwRules.join(", ")}` : "");
+    fix = "Se o cliente for legítimo: incluir exceção (IP/User-Agent/path) na regra do Bot Manager ou baixar a ação para monitor.";
+  } else if (st === 429) {
+    blockedBy = fwRules.length ? fwTxt(pick(fwRules, /rate|limit|ratelimit|throttl/i)) : `Rate limit (${noStack})`;
+    fix = `Revisar limite e janela da regra ${fwRules.length ? `"${pick(fwRules, /rate|limit/i).join(", ")}"` : "de rate limit"} no Edge Firewall. Se o IP ${e.remoteAddress || ""} for legítimo (integração, NAT corporativo), criar exceção por IP/Network List ou chave de limite.`;
+  } else if (st === 444) {
+    blockedBy = fwRules.length ? fwTxt(pick(fwRules, /drop|deny|block|bloq/i)) : `Firewall: Drop (${noStack})`;
+    fix = "Revisar os critérios da regra de Drop no Edge Firewall (Network List, geo, ASN, IP).";
+  } else if (st === 403 && !upAddr) {
+    blockedBy = fwRules.length ? fwTxt(pick(fwRules, /deny|block|bloq|network|lista|geo|pa[ií]s|country|ip|asn/i)) : `Firewall / Network List (${noStack})`;
+    fix = `Revisar a regra ${fwRules.length ? `"${pick(fwRules, /deny|block|bloq|network|lista|geo|ip/i).join(", ")}"` : "de Deny"} no Edge Firewall: conferir Network List, geo e IP. Se ${e.remoteAddress || "o IP"} for legítimo, adicionar à lista de permissão.`;
+  } else if (group === "Erro na edge (5xx)") {
+    blockedBy = "Erro na Azion (sem resposta do origin)";
+    fix = "Verificar Edge Functions, as regras do Rules Engine e a configuração de origin da Edge Application " + (e.configurationId || "") + ".";
+  } else if (st != null && st >= 400 && upAddr) {
+    blockedBy = `Nenhuma regra da Azion: resposta do origin${upSt ? ` (${upSt})` : ""}`;
+    fix = `A Azion repassou a requisição. Investigar no origin ${addr || ""} (permissão, autenticação, aplicação).`.replace("  ", " ");
+  } else if (group === "WAF learning / só match") {
+    blockedBy = `WAF (não bloqueou): regra ${rules.join(", ")}${fam}`;
+    fix = "WAF em learning ou só detecção: avaliar se vai gerar falso positivo antes de ativar o bloqueio.";
+  }
+  e._blockedBy = blockedBy || "Sem bloqueio"; e._fix = fix;
   e._group = group; e._reason = reason || (end === "Origin" ? "Sem bloqueio" : endWhy);
   e._end = end; e._endWhy = endWhy; e._rules = rules; e._applied = applied.length ? applied : ["Nenhuma regra de bloqueio identificada"];
   const keys = [];
@@ -608,7 +642,7 @@ function statusMatch(st, spec) {
   if (!spec) return true;
   return spec.split(/[,\s]+/).filter(Boolean).some(p => /^\dxx$/i.test(p) ? String(st ?? "").startsWith(p[0]) : String(st ?? "") === p);
 }
-const CHIP_LBL = { _ruleKey: "Regra", host: "Host", remoteAddress: "IP", _origin: "Origin", status: "Status", _end: "Encerrou em", _group: "Categoria", configurationId: "Edge App", _cross: "IP×Host×Regra" };
+const CHIP_LBL = { _ruleKey: "Regra", host: "Host", remoteAddress: "IP", _origin: "Origin", status: "Status", _end: "Encerrou em", _group: "Categoria", _blockedBy: "Bloqueado por", configurationId: "Edge App", _cross: "IP×Host×Regra" };
 const crossKey = e => `${e.remoteAddress || "-"} → ${e.host || "-"} → ${e._rules.length ? "WAF " + e._rules.join(",") : (e._group || e._end)}`;
 function chipMatch(e, c) {
   if (c.field === "_ruleKey") return e._ruleKeys.includes(c.value);
@@ -655,7 +689,7 @@ function renderKpis() {
 }
 
 const COLS = [["requestId", "Request ID"], ["ts", "Timestamp"], ["host", "Host"], ["status", "Status"], ["remoteAddress", "IP de origem"],
-  ["_origin", "Origin da aplicação"], ["_end", "Encerrou em"], ["_reason", "Regra / motivo"]];
+  ["_origin", "Origin da aplicação"], ["_end", "Encerrou em"], ["_blockedBy", "Bloqueado por (regra)"], ["_reason", "Motivo"]];
 function renderTable() {
   const ev = S.filtered, rows = ev.slice(0, S.shown);
   $("evCount").textContent = `· ${fmtN(ev.length)} no filtro${ev.length > rows.length ? `, mostrando ${fmtN(rows.length)}` : ""}`;
@@ -663,8 +697,9 @@ function renderTable() {
   $("evTable").innerHTML = `<thead><tr>${COLS.map(([k, l]) => `<th data-k="${k}">${l}${arrow(k)}</th>`).join("")}</tr></thead><tbody>` +
     rows.map((e, i) => `<tr data-i="${i}" tabindex="0">${COLS.map(([k]) => {
       if (k === "ts") return `<td class="mono">${esc(e._date ? fmtLocal(e._date) : e.ts ?? "-")}</td>`;
+      if (k === "_blockedBy") return `<td title="${esc(e._fix || e._blockedBy)}"><span class="grp"><span class="dot" style="background:${groupColor(e._group)}"></span><b>${esc(e._blockedBy)}</b></span></td>`;
       if (k === "_end") return `<td><span class="end"><b>${esc(e._end)}</b></span></td>`;
-      if (k === "_reason") return `<td title="${esc(e._applied.join(" | "))}"><span class="grp"><span class="dot" style="background:${groupColor(e._group)}"></span>${esc(e._reason)}</span></td>`;
+      if (k === "_reason") return `<td title="${esc(e._applied.join(" | "))}">${esc(e._reason)}</td>`;
       return `<td class="${["requestId", "remoteAddress", "_origin"].includes(k) ? "mono" : ""}" title="${esc(e[k])}">${esc(has(e[k]) ? e[k] : "-")}</td>`;
     }).join("")}</tr>`).join("") + `</tbody>`;
   $("evTable").querySelectorAll("th").forEach(th => th.onclick = () => { const k = th.dataset.k; S.sort = { k, dir: S.sort.k === k ? -S.sort.dir : -1 }; apply(); });
@@ -689,6 +724,7 @@ function renderRanks() {
   rankTable($("rkOrigin"), countBy(ev, e => e._origin), "_origin"); $("rkOrigin").querySelectorAll("td.lbl").forEach(td => { if (td.textContent === "-") td.textContent = "— (não foi ao origin)"; });
   rankTable($("rkStatus"), countBy(ev, e => String(e.status ?? "-")), "status");
   rankTable($("rkCross"), countBy(ev, crossKey), "_cross", 15);
+  rankTable($("rkBlock"), countBy(ev.filter(e => e._blockedBy !== "Sem bloqueio"), e => e._blockedBy), "_blockedBy", 15);
   rankTable($("rkCfg"), countBy(ev, e => String(e.configurationId ?? "-")), "configurationId");
 }
 
@@ -751,7 +787,8 @@ function openDetail(e) {
   const flow = `<div class="flow">${node("Cliente " + (e.remoteAddress || "?"), "")}<span class="arrow">→</span>${node("Azion (" + (e.host || "host?") + ")", stopAt === "edge" ? "stop" : "")}<span class="arrow">→</span>${node("Origin " + (has(e._origin) ? e._origin : "—"), stopAt === "origin" ? "stop" : stopAt === "edge" ? "dim" : "")}</div>`;
   const others = S.all.filter(x => x !== e && x.remoteAddress && x.remoteAddress === e.remoteAddress);
   $("dwBody").innerHTML =
-    `<div class="verdict" style="border-left-color:${groupColor(e._group)}"><strong>Encerrou em: ${esc(e._end)}</strong> — ${esc(e._endWhy)}${e._group ? `<br>Categoria: ${esc(e._group)}` : ""}${e._reason !== e._endWhy && e._group ? ` · ${esc(e._reason)}` : ""}</div>` + flow +
+    `<div class="verdict" style="border-left-color:${groupColor(e._group)}"><strong>Encerrou em: ${esc(e._end)}</strong> — ${esc(e._endWhy)}${e._group ? `<br>Categoria: ${esc(e._group)}` : ""}${e._reason !== e._endWhy && e._group ? ` · ${esc(e._reason)}` : ""}</div>` +
+    `<div class="verdict" style="border-left-color:${groupColor(e._group)};background:var(--surface-2)"><div class="help">Bloqueado por</div><div style="font-size:15px;font-weight:600">${esc(e._blockedBy)}</div>${e._fix ? `<div style="margin-top:6px"><span class="help">Como corrigir:</span> ${esc(e._fix)}</div>` : ""}</div>` + flow +
     `<div class="kv">
       <div>Request ID</div><div class="mono">${esc(e.requestId || "-")}</div>
       <div>Timestamp</div><div class="mono">${esc(e.ts ?? "-")}${e._date ? ` (${esc(e._date.toISOString())})` : ""}</div>
@@ -786,7 +823,7 @@ document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(
 $("csvBtn").onclick = () => {
   const cols = [["requestId", "Request ID"], ["ts", "Timestamp"], ["host", "Host"], ["status", "Status"], ["remoteAddress", "IP de origem"],
     ["_origin", "Origin da aplicacao"], ["upstreamStatus", "Status do origin"], ["_end", "Encerrou em"], ["_endWhy", "Detalhe do encerramento"],
-    ["_group", "Categoria"], ["_reason", "Regra / motivo"], ["_applied", "Regras aplicadas"], ["requestMethod", "Metodo"], ["requestUri", "URI"],
+    ["_group", "Categoria"], ["_blockedBy", "Bloqueado por (regra)"], ["_fix", "Sugestao de correcao"], ["_reason", "Motivo"], ["_applied", "Regras aplicadas"], ["requestMethod", "Metodo"], ["requestUri", "URI"],
     ["configurationId", "Edge Application"], ["upstreamCacheStatus", "Cache"], ["geolocCountryName", "Pais"], ["geolocAsn", "ASN"], ["httpUserAgent", "User-Agent"]];
   const q = v => { let s = Array.isArray(v) ? v.join(" | ") : String(v ?? ""); if (/^[=+\-@]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
   const csv = [cols.map(c => c[1]).join(";")].concat(S.filtered.map(e => cols.map(([k]) => q(e[k])).join(";"))).join("\r\n");
