@@ -18,6 +18,10 @@ Bot Manager, cache, redirect, erro do origin). Clique numa linha para ver a aná
 Filtros, rankings (IP, host, origin, regra, IP×Host×Regra) e exportação da análise em CSV.
 Nada é enviado para fora do seu computador.
 
+**Stacktrace (regras executadas):** a exportação CSV do console não traz `stacktrace`, `bytesSent` nem geolocalização.
+Abra a requisição em *More Details*, copie o painel inteiro e cole em "Colar More Details" no analisador.
+Ele liga os dados pelo `requestId` e mostra as regras por fase (Firewall, Rules Engine request/response).
+
 Como ele decide onde a conexão encerrou:
 - **Azion**: WAF bloqueou, Bot Manager bloqueou, 429, 444, 403 sem upstream, cache HIT/STALE, redirect do Rules Engine, Edge Function, ou sem `upstreamAddr`.
 - **Origin**: existe `upstreamAddr`; o `upstreamStatus` diz o que o origin respondeu (sem status = timeout/falha de conexão).

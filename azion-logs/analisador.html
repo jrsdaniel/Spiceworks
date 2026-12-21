@@ -124,6 +124,7 @@ table.ev tbody tr:hover td { background: var(--surface-2); }
   <section class="drop" id="drop">
     <h2>Arraste os arquivos de log aqui</h2>
     <p>ou <button type="button" class="primary" id="pickBtn">Escolher arquivos</button> <input type="file" id="fileIn" multiple accept=".csv,.json,.jsonl,.ndjson,.txt" hidden></p>
+    <p><button type="button" id="pasteOnlyBtn">Ou só colar detalhes de uma requisição</button></p>
     <p class="help">Pode juntar vários arquivos: HTTP Requests, Functions, Bot Manager etc. Eles são cruzados pelo <b>Request ID</b>.</p>
     <div class="files" id="files"></div>
   </section>
@@ -146,6 +147,13 @@ table.ev tbody tr:hover td { background: var(--surface-2); }
     </form>
     <div class="chips" id="chips"></div>
     <div class="status" id="status" role="status"></div>
+
+    <details class="panel" id="pastePanel">
+      <summary><strong>Colar "More Details" de requisições (stacktrace, geoloc, bytesSent…)</strong> <small class="help">a exportação CSV do console não traz esses campos</small></summary>
+      <p class="help">No Real-Time Events, abra a requisição (More Details), selecione todo o painel (do primeiro campo até o fim do stacktrace), copie e cole aqui. Pode colar várias, uma depois da outra. Elas são ligadas à linha do CSV pelo <code>requestId</code>.</p>
+      <textarea id="pasteIn" rows="8" style="width:100%;font:12px ui-monospace,monospace;color:var(--text-primary);background:var(--surface-2);border:1px solid var(--border);border-radius:6px;padding:8px" placeholder="requestId    77a49a65ee820cb9f0c03398356377dc&#10;...&#10;stacktrace   { &quot;EDGE_FIREWALL&quot;: [ &quot;REGRA 13 RATE LIMIT API&quot; ], ... }"></textarea>
+      <div class="actions"><button type="button" class="primary" id="pasteBtn">Adicionar à análise</button><span class="help" id="pasteMsg"></span></div>
+    </details>
 
     <section class="kpis" id="kpis"></section>
 
@@ -210,6 +218,7 @@ const ALIASES = {
   upstreamResponseTime: ["upstreamresponsetime", "upstreamresponsetimestr"],
   upstreamConnectTime: ["upstreamconnecttime", "upstreamconnecttimestr"],
   upstreamHeaderTime: ["upstreamheadertime"],
+  stacktrace: ["stacktrace", "stack_trace"],
   upstreamBytesSent: ["upstreambytessent"], upstreamBytesReceived: ["upstreambytesreceived"],
   requestMethod: ["requestmethod", "method"],
   requestUri: ["requesturi", "uri", "path", "url"],
@@ -234,7 +243,8 @@ const ALIAS_LOOKUP = (() => { const m = {}; for (const [c, list] of Object.entri
 
 function flatten(obj, prefix = "", out = {}) {
   for (const [k, v] of Object.entries(obj || {})) {
-    if (v && typeof v === "object" && !Array.isArray(v)) flatten(v, prefix ? `${prefix}.${k}` : k, out);
+    if (v && typeof v === "object" && /^stack_?trace$/i.test(k)) out[prefix ? `${prefix}.${k}` : k] = JSON.stringify(v);
+    else if (v && typeof v === "object" && !Array.isArray(v)) flatten(v, prefix ? `${prefix}.${k}` : k, out);
     else out[prefix ? `${prefix}.${k}` : k] = Array.isArray(v) ? v.join(", ") : v;
   }
   return out;
@@ -244,7 +254,7 @@ const USED = new Map(); // canônico -> conjunto de nomes originais
 function expandRow(row) {
   const out = Object.assign({}, row);
   for (const [k, v] of Object.entries(row)) {
-    if (typeof v !== "string" || v.length < 8) continue;
+    if (typeof v !== "string" || v.length < 8 || /^stack_?trace$/i.test(k)) continue;
     const t = v.trim().replace(/^"+|"+$/g, "");
     const parts = t.split(/\s+\|\s+/);
     if (parts.length >= 3 && parts.filter(x => /^[A-Za-z_][\w.]*\s*:/.test(x)).length >= 3) {
@@ -351,6 +361,22 @@ const GROUP_VARS = ["--g1","--g2","--g3","--g4","--g5","--g6","--g7","--g8"];
 const groupColor = g => { const i = GROUPS.indexOf(g); return i >= 0 ? `var(${GROUP_VARS[i]})` : "var(--neutral)"; };
 
 let HAS_UPSTREAM_FIELD = false;
+const PHASE_LBL = { EDGE_FIREWALL: "Firewall", EDGE_APPLICATION_REQUEST: "Rules Engine (request)", EDGE_APPLICATION_RESPONSE: "Rules Engine (response)",
+  EDGE_FIREWALL_REQUEST: "Firewall", EDGE_FIREWALL_RESPONSE: "Firewall (response)" };
+const phaseLbl = p => PHASE_LBL[p] || p.replace(/_/g, " ").toLowerCase().replace(/^./, c => c.toUpperCase());
+function parseStack(v) {
+  if (v == null || v === "" || v === "-") return null;
+  let o = v;
+  if (typeof v === "string") {
+    try { o = JSON.parse(v); } catch (e) {
+      o = {}; for (const m of v.matchAll(/"?([A-Z][A-Z0-9_]+)"?\s*:\s*\[([^\]]*)\]/g)) o[m[1]] = [...m[2].matchAll(/"([^"]*)"/g)].map(x => x[1]);
+    }
+  }
+  if (!o || typeof o !== "object" || Array.isArray(o)) return null;
+  const out = {};
+  for (const [k, list] of Object.entries(o)) { const arr = [].concat(list).map(String).filter(Boolean); if (arr.length) out[k] = arr; }
+  return Object.keys(out).length ? out : null;
+}
 function analyze(e) {
   const st = toInt(e.status), addr = has(e.upstreamAddr) ? String(e.upstreamAddr) : "";
   const upNum = v => { const n = parseFloat(String(v ?? "").split(/[,\s]/)[0]); return isNaN(n) ? 0 : n; };
@@ -368,29 +394,39 @@ function analyze(e) {
 
   if (rules.length) applied.push(...det.map(d => `WAF ${wafBlocked ? "(bloqueio)" : truthy(e.wafLearning) ? "(learning)" : "(match)"}: ${d}${fam}`));
   if (bot) applied.push(`Bot Manager: ação ${bot.action || "-"}${bot.botCategory ? " · categoria " + bot.botCategory : ""}${bot.botScore != null && bot.botScore !== "" ? " · score " + bot.botScore : ""}${bot.matchedRules ? " · regras " + bot.matchedRules : ""}`);
+  const stk = parseStack(e.stacktrace); e._stack = stk;
+  const fwRules = stk ? Object.entries(stk).filter(([k]) => /FIREWALL/.test(k)).flatMap(([, v]) => v) : [];
+  if (stk) for (const [ph, list] of Object.entries(stk)) for (const r of list) applied.push(`${phaseLbl(ph)}: ${r}`);
+  const fwHint = fwRules.length ? ` · regra(s) do Firewall executadas: ${fwRules.join(", ")}` : "";
+  const sentBytes = upNum(e.upstreamBytesSent);
   if (e._functions && e._functions.length) applied.push(`Edge Function: ${[...new Set(e._functions.map(f => f.functionId).filter(Boolean))].join(", ") || "executada"} (${e._functions.length} linha(s) de log)`);
 
   if (wafBlocked) { group = "WAF bloqueou"; reason = `WAF bloqueou: regra(s) ${rules.join(",") || "-"}${fam}`; }
   else if (botBlock) { group = "Bot Manager"; reason = `Bot Manager: ação ${bot.action}`; }
-  else if (st === 429) { group = "Rate limit (429)"; reason = "Rate limit (Firewall: limite de requisições)"; applied.push("Firewall: Rate limit"); }
+  else if (st === 429) { group = "Rate limit (429)"; reason = fwRules.length ? `Rate limit: ${fwRules.join(", ")}` : "Rate limit (Firewall: limite de requisições)"; if (!fwRules.length) applied.push("Firewall: Rate limit"); }
   else if (st === 444) { group = "Drop / Recusado (4xx)"; reason = "Firewall: Drop (444)"; applied.push("Firewall: Drop"); }
   else if (st === 403 && rules.length) { group = "WAF bloqueou"; reason = `WAF: regra(s) ${rules.join(",")}${fam}`; }
-  else if (st === 403 && !upAddr) { group = "Firewall / Network List (403)"; reason = "403 gerado na Azion sem WAF: Firewall (Deny), Network List ou geobloqueio"; applied.push("Firewall: Deny / Network List / geo"); }
+  else if (st === 403 && !upAddr) { group = "Firewall / Network List (403)"; if (fwRules.length) reason = `403 na Azion: Firewall ${fwRules.join(", ")}`; else { reason = "403 gerado na Azion sem WAF: Firewall (Deny), Network List ou geobloqueio"; applied.push("Firewall: Deny / Network List / geo"); } }
   else if (truthy(e.wafLearning) && rules.length) { group = "WAF learning / só match"; reason = `WAF em learning (bloquearia): regra(s) ${rules.join(",")}${fam}`; }
   else if (st != null && st >= 500) {
     if (upAddr && upSt && upSt.startsWith("5")) { group = "Erro de origem (5xx)"; reason = `Origin respondeu ${upSt}`; }
-    else if (upAddr) { group = "Erro de origem (5xx)"; reason = `Sem resposta válida do origin (${upSt || "sem status"}): timeout, conexão recusada ou TLS`; }
+    else if (addr) { group = "Erro de origem (5xx)"; reason = `Sem resposta válida do origin (${upSt || "sem status"}): timeout, conexão recusada ou TLS`; }
+    else if (upAddr) { group = "Erro de origem (5xx)"; reason = `${st} com requisição enviada ao origin: provável erro ou timeout do origin`; }
     else { group = "Erro na edge (5xx)"; reason = "Erro gerado na Azion (Function, configuração ou origin inacessível)"; }
   }
   else if (st != null && st >= 400 && st !== 404 && !upAddr) { group = "Drop / Recusado (4xx)"; reason = `Recusado na Azion (${st})`; }
   else if (rules.length) { group = "WAF learning / só match"; reason = `WAF detectou sem bloquear: regra(s) ${rules.join(",")}${fam}`; }
+  else if (st != null && st >= 400 && upAddr && !upSt) { reason = `${st} provavelmente respondido pelo origin (a Azion repassou a requisição)${fwHint}`; }
+  else if (st != null && st >= 400 && upSt) { reason = `Origin respondeu ${upSt}${fwHint}`; }
 
   // onde a conexão encerrou
   let end, endWhy;
   if (wafBlocked || botBlock || [429, 444].includes(st) || (st === 403 && !upAddr)) { end = "Azion"; endWhy = reason || "bloqueada na edge"; }
   else if (upAddr) {
     end = "Origin";
-    endWhy = upSt ? `foi até o origin ${upAddr}, que respondeu ${upSt}` : `tentou o origin ${upAddr} sem resposta (timeout/conexão)`;
+    endWhy = upSt ? `foi até o origin ${upAddr}, que respondeu ${upSt}`
+      : addr ? `tentou o origin ${upAddr} sem resposta (timeout/conexão)`
+      : `a Azion repassou a requisição ao origin (${sentBytes ? sentBytes + " bytes enviados" : "tráfego de upstream"}); o status do origin não vem na exportação, status final ${st ?? "-"}`;
     if (cache && cache !== "-") endWhy += ` · cache ${cache}`;
   } else if (CACHE_EDGE.has(cache)) { end = "Azion"; endWhy = `respondida pelo cache da Azion (${cache})`; applied.push(`Cache: ${cache}`); }
   else if ([301, 302, 303, 307, 308].includes(st)) { end = "Azion"; endWhy = `redirect ${st} (Rules Engine)`; applied.push(`Rules Engine: redirect ${st}`); }
@@ -417,8 +453,14 @@ function parseTs(ts) {
   if (!ts && ts !== 0) return null;
   let s = String(ts).trim();
   if (/^\d{10,13}$/.test(s)) return new Date(s.length === 10 ? +s * 1000 : +s);
-  if (/ at /i.test(s)) s = s.replace(/ at /i, " ");
-  else s = s.replace(" ", "T");
+  const MES = { jan: 0, feb: 1, fev: 1, mar: 2, apr: 3, abr: 3, may: 4, mai: 4, jun: 5, jul: 6, aug: 7, ago: 7, sep: 8, set: 8, oct: 9, out: 9, nov: 10, dec: 11, dez: 11 };
+  const mm = s.match(/^([A-Za-zçÇ]+)\.?\s+(\d{1,2}),?\s+(\d{4})(?:,|\s+at|\s+às)?\s+(\d{1,2}):(\d\d)(?::(\d\d))?\s*([AP]\.?M\.?)?/i);
+  if (mm && MES[mm[1].slice(0, 3).toLowerCase()] != null) {
+    let h = +mm[4]; const ap = (mm[7] || "").replace(/\./g, "").toUpperCase();
+    if (ap === "PM" && h < 12) h += 12; if (ap === "AM" && h === 12) h = 0;
+    return new Date(+mm[3], MES[mm[1].slice(0, 3).toLowerCase()], +mm[2], h, +mm[5], +(mm[6] || 0));
+  }
+  s = s.replace(" ", "T");
   if (/^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?$/.test(s)) s += "Z";
   let d = new Date(s);
   if (isNaN(d)) d = new Date(String(ts));  // ex.: "Dec 21, 2026, 13:57:41"
@@ -495,6 +537,63 @@ function renderFieldMap() {
   $("fieldMap").innerHTML = [...USED.entries()].map(([c, s]) => `<code>${esc(c)}</code> ← ${[...s].map(esc).join(", ")}`).join(" · ") +
     (missing.length ? `<div style="margin-top:6px;color:var(--critical)">Ausentes no arquivo: ${missing.map(m => `<code>${m}</code>`).join(", ")}. Sem <code>upstreamAddr</code>/<code>upstreamStatus</code> a ida ao origin é deduzida por <code>upstreamBytesSent</code>/<code>upstreamResponseTime</code>, e o endereço do origin não aparece.</div>` : "");
 }
+
+// colar "More Details"
+function parseDetails(text) {
+  text = text.replace(/\r/g, "").trim();
+  if (!text) return [];
+  if (/^[\[{]/.test(text)) { try { return parseJSON(text); } catch (e) {} }
+  // separa várias requisições: cada uma tem um requestId
+  const out = [];
+  let cur = {}, stackBuf = null, depth = 0;
+  const flush = () => { if (Object.keys(cur).length) out.push(cur); cur = {}; };
+  const lines = text.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i];
+    if (stackBuf != null) {
+      stackBuf += "\n" + line; depth += (line.match(/[\[{]/g) || []).length - (line.match(/[\]}]/g) || []).length;
+      if (depth <= 0) { cur.stacktrace = stackBuf; stackBuf = null; }
+      continue;
+    }
+    line = line.trim(); if (!line) continue;
+    if (line.includes(" | ") && /:\s/.test(line)) { const r = expandRow({ body: line }); delete r.body; if (r.requestId && cur.requestId) flush(); Object.assign(cur, r); continue; }
+    let m = line.match(/^"?([a-zA-Z][\w.]*)"?\s*(?:\t+|:\s*|\s{2,})(.*)$/);
+    let key, val;
+    if (m && m[2] !== "") { key = m[1]; val = m[2]; }
+    else if (/^[a-zA-Z][\w.]*$/.test(line) && i + 1 < lines.length) { key = line; val = lines[++i].trim(); }
+    else continue;
+    if (/^stack_?trace$/i.test(key)) {
+      if (/^[\[{]/.test(val)) { depth = (val.match(/[\[{]/g) || []).length - (val.match(/[\]}]/g) || []).length; if (depth <= 0) cur.stacktrace = val; else stackBuf = val; }
+      else cur.stacktrace = val;
+      continue;
+    }
+    if (key === "requestId" && cur.requestId) flush();
+    cur[key] = val.replace(/^"|"$/g, "");
+  }
+  if (stackBuf != null) cur.stacktrace = stackBuf;
+  flush();
+  return out;
+}
+function addDetails(text) {
+  const rows = parseDetails(text).map(r => canonical(expandRow(r)));
+  let merged = 0, added = 0;
+  for (const r of rows) {
+    const ex = r.requestId && S.all.find(x => x.requestId === r.requestId);
+    if (ex) {
+      for (const [k, v] of Object.entries(r)) if (k !== "_raw" && (ex[k] == null || !has(ex[k]) || k === "stacktrace") && has(v)) ex[k] = v;
+      ex._raw = Object.assign({}, ex._raw, r._raw); analyze(ex); merged++;
+    } else { S.all.push(analyze(r)); added++; }
+  }
+  for (const r of rows) for (const k of Object.keys(r)) if (!k.startsWith("_")) { if (!USED.has(k)) USED.set(k, new Set()); USED.get(k).add(k); }
+  HAS_UPSTREAM_FIELD = ["upstreamAddr", "upstreamBytesSent", "upstreamBytesReceived", "upstreamResponseTime", "upstreamStatus"].some(f => USED.has(f));
+  return { merged, added, stacks: rows.filter(r => parseStack(r.stacktrace)).length };
+}
+$("pasteBtn").onclick = () => {
+  const r = addDetails($("pasteIn").value);
+  $("pasteMsg").textContent = r.merged + r.added ? `${r.merged} requisição(ões) completada(s), ${r.added} nova(s), ${r.stacks} com stacktrace.` : "Não encontrei campos no texto colado.";
+  if (r.merged + r.added) { $("pasteIn").value = ""; $("app").hidden = false; $("drop").hidden = true; renderFieldMap(); apply(); }
+};
+$("pasteOnlyBtn").onclick = () => { $("app").hidden = false; $("drop").hidden = true; $("pastePanel").open = true; setStatus("Cole os detalhes de uma ou mais requisições abaixo."); apply(); $("pasteIn").focus(); };
 
 // filtros
 ["q", "fRid", "fHost", "fIp", "fStatus", "fEnd", "fOnly"].forEach(id => $(id).addEventListener("input", () => { S.shown = 300; apply(); }));
@@ -658,6 +757,8 @@ function openDetail(e) {
       <div>Edge Application</div><div class="mono">${esc(e.configurationId || "-")}</div>
       <div>Cache</div><div class="mono">${esc(e.upstreamCacheStatus || "-")}</div>
     </div>
+    ${e._stack ? `<div class="ds-title">Stacktrace: regras executadas, por fase</div>` + Object.entries(e._stack).map(([ph, list]) => `<div style="margin:4px 0"><strong>${esc(phaseLbl(ph))}</strong> <span class="help">(${esc(ph)})</span><ul class="rules">${list.map(r => `<li>${esc(r)}</li>`).join("")}</ul></div>`).join("") + `<p class="help">O stacktrace lista as regras cujos critérios bateram e cujos comportamentos rodaram. Uma regra de rate limit aparecer aqui não quer dizer que ela bloqueou: confira o status e se houve tráfego ao origin.</p>`
+      : `<p class="help">Sem stacktrace para esta requisição. Copie o "More Details" dela no console e cole no painel "Colar More Details".</p>`}
     <div class="ds-title">Regras aplicadas</div><ul class="rules">${e._applied.map(a => `<li>${esc(a)}</li>`).join("")}</ul>
     <div class="actions">
       <button type="button" data-f="remoteAddress" data-v="${esc(e.remoteAddress ?? "-")}">Filtrar este IP (${fmtN(others.length + 1)} req.)</button>
