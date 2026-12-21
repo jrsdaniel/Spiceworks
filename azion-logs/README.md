@@ -2,6 +2,27 @@
 
 CLI em Python (sem dependências) que consulta a API GraphQL de eventos da Azion. Ela faz o mesmo que a tela **Real-Time Events → Add filter** (todos os campos e operadores), só que por script, e **cruza IP, Request ID, Host, URI e Edge Application** para mostrar qual regra está bloqueando: WAF, rate limit, firewall/network list, erro de origem.
 
+## Analisador offline (sem API): `analisador.html`
+
+Se a API não devolver dados, use só o analisador. É **um único arquivo HTML**: não precisa de Python, token nem internet.
+
+1. Baixe `analisador.html` e abra com dois cliques (Chrome/Firefox).
+2. No console da Azion (Real-Time Events), exporte os eventos em **CSV ou JSON**. Inclua, se possível, os campos
+   `requestId, ts, host, status, remoteAddress, upstreamAddr, upstreamStatus, upstreamCacheStatus, configurationId,
+   wafMatch, wafBlock, wafLearning, wafAttackFamily, requestUri, requestMethod`.
+3. Arraste os arquivos para a página. Pode juntar vários (HTTP Requests + Bot Manager + Functions): eles são cruzados pelo Request ID.
+
+Para cada requisição ele mostra: **Request ID, Timestamp, Host, Status, IP de origem, Origin da aplicação (upstreamAddr),
+onde a conexão encerrou (Azion ou Origin)** e a regra/motivo (regra WAF com zona e valor, Rate limit, Firewall/Network List,
+Bot Manager, cache, redirect, erro do origin). Clique numa linha para ver a análise completa e todos os campos.
+Filtros, rankings (IP, host, origin, regra, IP×Host×Regra) e exportação da análise em CSV.
+Nada é enviado para fora do seu computador.
+
+Como ele decide onde a conexão encerrou:
+- **Azion**: WAF bloqueou, Bot Manager bloqueou, 429, 444, 403 sem upstream, cache HIT/STALE, redirect do Rules Engine, Edge Function, ou sem `upstreamAddr`.
+- **Origin**: existe `upstreamAddr`; o `upstreamStatus` diz o que o origin respondeu (sem status = timeout/falha de conexão).
+- **Indeterminado**: o arquivo não tem a coluna `upstreamAddr`.
+
 ## Instalação (sem precisar de git)
 
 Você precisa só do **Python 3.8+** e destes dois arquivos na mesma pasta: `azion_logs.py` e `dashboard.html`.

@@ -1,0 +1,659 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analisador de logs Azion</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #111111; --surface-1: #191919; --surface-2: #222222; --border: #2e2e2e;
+  --text-primary: #efefef; --text-secondary: #9c9c9c; --accent: #338ced;
+  --grid: #2b2b2b; --neutral: #5c5c5c; --chip: #262c36;
+  --g1: #338ced; --g2: #e76624; --g3: #00a888; --g4: #d28e05;
+  --g5: #e24d8b; --g6: #0aac23; --g7: #9887ef; --g8: #eb6263;
+  --bar: #338ced; --critical: #dc3c3d;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f6f6f6; --surface-1: #ffffff; --surface-2: #f2f2f2; --border: #e2e2e2;
+  --text-primary: #191919; --text-secondary: #666666; --accent: #257de0;
+  --grid: #ececec; --neutral: #b5b5b5; --chip: #e7eefa;
+  --g1: #257de0; --g2: #f47230; --g3: #00b894; --g4: #f2a600;
+  --g5: #ee7fac; --g6: #008a17; --g7: #6a4ce2; --g8: #ec4647;
+  --bar: #257de0;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--text-primary); font: 13px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+.mono, code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+header { display: flex; align-items: center; gap: 16px; padding: 14px 20px; border-bottom: 1px solid var(--border); background: var(--surface-1); }
+header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+header .sub { color: var(--text-secondary); }
+header .spacer { flex: 1; }
+main { padding: 16px 20px 60px; max-width: 1700px; margin: 0 auto; }
+button, input, select { font: inherit; color: var(--text-primary); background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 9px; }
+button { cursor: pointer; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+button.ghost { background: transparent; }
+button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible, tr:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.drop { border: 2px dashed var(--border); border-radius: 12px; padding: 28px; text-align: center; background: var(--surface-1); transition: border-color .15s, background .15s; }
+.drop.over { border-color: var(--accent); background: var(--surface-2); }
+.drop h2 { margin: 0 0 6px; font-size: 16px; }
+.drop p { margin: 4px 0; color: var(--text-secondary); }
+.files { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; justify-content: center; }
+.file { background: var(--chip); border: 1px solid var(--border); border-radius: 999px; padding: 3px 10px; }
+.filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin-top: 14px; }
+label.f { display: flex; flex-direction: column; gap: 3px; color: var(--text-secondary); font-size: 11px; }
+.filters input[type=text] { width: 180px; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 12px 0 0; }
+.chip { background: var(--chip); border: 1px solid var(--border); border-radius: 999px; padding: 3px 10px; display: inline-flex; gap: 6px; align-items: center; }
+.chip button { background: none; border: 0; padding: 0 2px; color: var(--text-secondary); }
+.status { margin: 12px 0; color: var(--text-secondary); min-height: 18px; }
+.status.err { color: var(--critical); }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+.kpi { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+.kpi.click { cursor: pointer; }
+.kpi .lbl { color: var(--text-secondary); font-size: 11px; display: flex; align-items: center; gap: 6px; }
+.kpi .val { font-size: 24px; font-weight: 600; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.kpi .pct { color: var(--text-secondary); font-size: 11px; }
+.dot { width: 9px; height: 9px; border-radius: 3px; display: inline-block; flex: none; }
+.panel { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 14px; margin-top: 14px; }
+.panel h2 { font-size: 13px; margin: 0 0 10px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+.panel h2 small { color: var(--text-secondary); font-weight: 400; }
+.panel h2 .right { margin-left: auto; display: flex; gap: 6px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-bottom: 8px; }
+.legend button { background: none; border: 0; padding: 2px 0; display: inline-flex; align-items: center; gap: 6px; color: var(--text-primary); }
+.legend button.off { opacity: .35; }
+#chart { position: relative; }
+#chart svg { display: block; width: 100%; }
+.tooltip { position: absolute; pointer-events: none; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; box-shadow: 0 6px 20px rgba(0,0,0,.35); min-width: 180px; z-index: 5; display: none; }
+.tooltip .row { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.tooltip .row span:first-child { display: inline-flex; gap: 6px; align-items: center; }
+.tooltip .t { color: var(--text-secondary); margin-bottom: 4px; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 14px; margin-top: 14px; }
+.grid2 .panel { margin-top: 0; }
+.rank { width: 100%; border-collapse: collapse; }
+.rank td, .rank th { padding: 5px 6px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; }
+.rank th { color: var(--text-secondary); font-weight: 500; font-size: 11px; }
+.rank tr.click { cursor: pointer; }
+.rank tr.click:hover td { background: var(--surface-2); }
+.rank td.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; width: 1%; }
+.rank .lbl { max-width: 380px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.barcell { width: 30%; }
+.bar { height: 8px; background: var(--bar); border-radius: 0 4px 4px 0; min-width: 2px; }
+.empty { color: var(--text-secondary); padding: 10px 0; }
+.tbl-wrap { overflow: auto; max-height: 640px; }
+table.ev { width: 100%; border-collapse: collapse; }
+table.ev th { position: sticky; top: 0; background: var(--surface-1); text-align: left; color: var(--text-secondary); font-weight: 500; font-size: 11px; padding: 6px; border-bottom: 1px solid var(--border); cursor: pointer; white-space: nowrap; }
+table.ev td { padding: 5px 6px; border-bottom: 1px solid var(--border); white-space: nowrap; max-width: 340px; overflow: hidden; text-overflow: ellipsis; }
+table.ev tbody tr { cursor: pointer; }
+table.ev tbody tr:hover td { background: var(--surface-2); }
+.grp { display: inline-flex; align-items: center; gap: 6px; }
+.end { display: inline-flex; align-items: center; gap: 6px; }
+.end b { font-weight: 600; }
+.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(760px, 96vw); background: var(--surface-1); border-left: 1px solid var(--border); box-shadow: -10px 0 30px rgba(0,0,0,.4); transform: translateX(105%); transition: transform .18s ease; z-index: 20; display: flex; flex-direction: column; }
+.drawer.open { transform: none; }
+.drawer .hd { padding: 14px 16px; border-bottom: 1px solid var(--border); display: flex; gap: 10px; align-items: center; }
+.drawer .bd { padding: 14px 16px; overflow: auto; }
+.kv { display: grid; grid-template-columns: 200px 1fr; gap: 3px 10px; }
+.kv div:nth-child(odd) { color: var(--text-secondary); }
+.kv div:nth-child(even) { word-break: break-all; }
+.verdict { padding: 10px 12px; border-radius: 8px; background: var(--surface-2); border-left: 4px solid var(--accent); margin-bottom: 12px; }
+.flow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 10px 0 14px; }
+.flow .node { border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; background: var(--surface-2); }
+.flow .node.stop { border-color: var(--critical); }
+.flow .node.dim { opacity: .4; }
+.flow .arrow { color: var(--text-secondary); }
+.ds-title { margin: 16px 0 6px; font-weight: 600; }
+.rules li { margin: 3px 0; }
+.actions { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0; }
+.help { color: var(--text-secondary); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Analisador de logs Azion</h1>
+    <div class="sub">Lê .csv / .json / .jsonl exportados do Real-Time Events. Tudo é processado no seu navegador; nenhum dado sai do seu computador.</div>
+  </div>
+  <div class="spacer"></div>
+  <button class="ghost" id="themeBtn">Tema claro</button>
+</header>
+<main>
+  <section class="drop" id="drop">
+    <h2>Arraste os arquivos de log aqui</h2>
+    <p>ou <button type="button" class="primary" id="pickBtn">Escolher arquivos</button> <input type="file" id="fileIn" multiple accept=".csv,.json,.jsonl,.ndjson,.txt" hidden></p>
+    <p class="help">Pode juntar vários arquivos: HTTP Requests, Functions, Bot Manager etc. Eles são cruzados pelo <b>Request ID</b>.</p>
+    <div class="files" id="files"></div>
+  </section>
+
+  <div id="app" hidden>
+    <form class="filters" id="filters" autocomplete="off" onsubmit="return false">
+      <label class="f">Busca livre<input type="text" id="q" placeholder="qualquer texto…"></label>
+      <label class="f">Request ID<input type="text" id="fRid" placeholder="contém…"></label>
+      <label class="f">Host<input type="text" id="fHost" placeholder="contém…"></label>
+      <label class="f">IP de origem<input type="text" id="fIp" placeholder="contém…"></label>
+      <label class="f">Status<input type="text" id="fStatus" placeholder="403,429 ou 4xx" style="width:120px"></label>
+      <label class="f">Encerrou em
+        <select id="fEnd"><option value="">Todos</option><option>Azion</option><option>Origin</option><option>Indeterminado</option></select></label>
+      <label class="f">Mostrar
+        <select id="fOnly"><option value="all">Todas as requisições</option><option value="blocks">Só bloqueios/erros</option></select></label>
+      <button type="button" class="ghost" id="clearBtn">Limpar filtros</button>
+      <div style="flex:1"></div>
+      <button type="button" id="csvBtn">Exportar análise (CSV)</button>
+      <button type="button" id="resetBtn" class="ghost">Carregar outros arquivos</button>
+    </form>
+    <div class="chips" id="chips"></div>
+    <div class="status" id="status" role="status"></div>
+
+    <section class="kpis" id="kpis"></section>
+
+    <section class="panel">
+      <h2>Requisições <small id="evCount"></small><span class="right"><small>clique numa linha para ver a análise completa</small></span></h2>
+      <div class="tbl-wrap"><table class="ev" id="evTable"></table></div>
+      <div style="margin-top:8px"><button type="button" id="moreBtn" hidden>Mostrar mais</button></div>
+    </section>
+
+    <section class="panel">
+      <h2>Ao longo do tempo <small id="bucketLbl"></small></h2>
+      <div class="legend" id="legend"></div>
+      <div id="chart"><div class="tooltip" id="tip"></div></div>
+    </section>
+
+    <div class="grid2">
+      <section class="panel"><h2>Onde a conexão encerrou</h2><div id="rkEnd"></div></section>
+      <section class="panel"><h2>Regras aplicadas</h2><div id="rkRule"></div></section>
+      <section class="panel"><h2>Hosts</h2><div id="rkHost"></div></section>
+      <section class="panel"><h2>IPs de origem</h2><div id="rkIp"></div></section>
+      <section class="panel"><h2>Origin da aplicação (upstream)</h2><div id="rkOrigin"></div></section>
+      <section class="panel"><h2>Status HTTP</h2><div id="rkStatus"></div></section>
+      <section class="panel"><h2>Cruzamento IP × Host × Regra</h2><div id="rkCross"></div></section>
+      <section class="panel"><h2>Edge Application (configurationId)</h2><div id="rkCfg"></div></section>
+    </div>
+
+    <section class="panel">
+      <h2>Campos reconhecidos nos arquivos</h2>
+      <div id="fieldMap" class="help"></div>
+    </section>
+  </div>
+</main>
+
+<aside class="drawer" id="drawer" aria-label="Análise da requisição">
+  <div class="hd"><strong id="dwTitle">Requisição</strong><div style="flex:1"></div><button type="button" id="dwClose">Fechar ✕</button></div>
+  <div class="bd" id="dwBody"></div>
+</aside>
+
+<script>
+"use strict";
+// ============================================================ utilidades
+const $ = id => document.getElementById(id);
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmtN = n => Number(n).toLocaleString("pt-BR");
+const norm = k => String(k).toLowerCase().replace(/[^a-z0-9]/g, "");
+const truthy = v => { if (v == null) return false; if (typeof v === "boolean") return v; const s = String(v).trim().toLowerCase(); return !["", "0", "false", "-", "null", "none", "0.0", "nan", "undefined"].includes(s); };
+const has = v => v != null && String(v).trim() !== "" && String(v).trim() !== "-";
+const toInt = v => { const n = parseInt(String(v ?? "").trim(), 10); return isNaN(n) ? null : n; };
+const pad = n => String(n).padStart(2, "0");
+
+// ============================================================ mapeamento de campos
+// nome canônico -> apelidos possíveis (comparados sem maiúsculas/símbolos)
+const ALIASES = {
+  requestId: ["requestid", "xrequestid", "reqid", "azionrequestid", "id_request"],
+  ts: ["ts", "timestamp", "time", "datetime", "date", "data", "eventtime", "requesttime_iso"],
+  host: ["host", "httphost", "hostname", "domain", "sslservername"],
+  status: ["status", "statuscode", "httpstatus", "responsestatus"],
+  remoteAddress: ["remoteaddress", "remoteaddr", "clientip", "clientaddress", "sourceip", "ip", "ipdeorigem", "realip"],
+  upstreamAddr: ["upstreamaddr", "upstreamaddrstr", "upstreamaddress", "originaddr", "originaddress", "origin", "upstream"],
+  upstreamStatus: ["upstreamstatus", "upstreamstatusstr", "originstatus"],
+  upstreamCacheStatus: ["upstreamcachestatus", "cachestatus", "cache"],
+  upstreamResponseTime: ["upstreamresponsetime", "upstreamresponsetimestr"],
+  upstreamConnectTime: ["upstreamconnecttime", "upstreamconnecttimestr"],
+  requestMethod: ["requestmethod", "method"],
+  requestUri: ["requesturi", "uri", "path", "url"],
+  scheme: ["scheme"],
+  configurationId: ["configurationid", "edgeapplicationid", "applicationid", "workloadid", "virtualhostid"],
+  requestTime: ["requesttime", "duration"],
+  httpUserAgent: ["httpuseragent", "useragent"],
+  geolocCountryName: ["geoloccountryname", "country"],
+  geolocAsn: ["geolocasn", "asn"],
+  wafBlock: ["wafblock"], wafLearning: ["waflearning"], wafMatch: ["wafmatch"], wafScore: ["wafscore"],
+  wafAttackFamily: ["wafattackfamily"], wafAttackAction: ["wafattackaction"], wafTotalBlocked: ["waftotalblocked"],
+  wafEvheaders: ["wafevheaders"],
+  proxyStatus: ["proxystatus"], originalStatus: ["originalstatus"], firewallFail: ["firewallfail"],
+  // Bot Manager
+  action: ["action", "botaction"], botCategory: ["botcategory"], botScore: ["score", "botscore"],
+  matchedRules: ["matchedrules"], classified: ["classified"], botMode: ["botmode"],
+  // Functions
+  functionId: ["functionid", "edgefunctionid"], functionLine: ["line"], functionLevel: ["level"],
+  solutionId: ["solutionid"],
+};
+const ALIAS_LOOKUP = (() => { const m = {}; for (const [c, list] of Object.entries(ALIASES)) for (const a of [norm(c), ...list.map(norm)]) if (!(a in m)) m[a] = c; return m; })();
+
+function flatten(obj, prefix = "", out = {}) {
+  for (const [k, v] of Object.entries(obj || {})) {
+    if (v && typeof v === "object" && !Array.isArray(v)) flatten(v, prefix ? `${prefix}.${k}` : k, out);
+    else out[prefix ? `${prefix}.${k}` : k] = Array.isArray(v) ? v.join(", ") : v;
+  }
+  return out;
+}
+const USED = new Map(); // canônico -> conjunto de nomes originais
+function canonical(row) {
+  const out = { _raw: row };
+  for (const [k, v] of Object.entries(row)) {
+    const leaf = k.split(".").pop();
+    const c = ALIAS_LOOKUP[norm(leaf)] || ALIAS_LOOKUP[norm(k)];
+    if (!c) continue;
+    if (out[c] != null && has(out[c])) continue;  // primeiro valor útil vence
+    out[c] = v;
+    if (!USED.has(c)) USED.set(c, new Set()); USED.get(c).add(k);
+  }
+  return out;
+}
+
+// ============================================================ leitura de arquivos
+function parseCSV(text) {
+  text = text.replace(/^\ufeff/, "");
+  const first = text.slice(0, text.indexOf("\n") > 0 ? text.indexOf("\n") : text.length);
+  const cands = [",", ";", "\t", "|"];
+  const delim = cands.map(d => [d, first.split(d).length]).sort((a, b) => b[1] - a[1])[0][0];
+  const rows = []; let row = [], field = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"') { if (text[i + 1] === '"') { field += '"'; i++; } else q = false; }
+      else field += c;
+    } else if (c === '"') q = true;
+    else if (c === delim) { row.push(field); field = ""; }
+    else if (c === "\n" || c === "\r") {
+      if (c === "\r" && text[i + 1] === "\n") i++;
+      row.push(field); field = ""; if (row.length > 1 || row[0] !== "") rows.push(row); row = [];
+    } else field += c;
+  }
+  if (field !== "" || row.length) { row.push(field); rows.push(row); }
+  if (!rows.length) return [];
+  const head = rows[0].map(h => h.trim());
+  return rows.slice(1).map(r => Object.fromEntries(head.map((h, i) => [h, r[i] ?? ""])));
+}
+function findArray(o, depth = 0) {
+  if (Array.isArray(o)) return o;
+  if (!o || typeof o !== "object" || depth > 4) return null;
+  for (const k of ["data", "documents", "events", "rows", "results", "records", "items", "hits"]) {
+    if (k in o) { const a = findArray(o[k], depth + 1); if (a) return a; }
+  }
+  for (const v of Object.values(o)) { const a = findArray(v, depth + 1); if (a) return a; }
+  return null;
+}
+function parseJSON(text) {
+  text = text.replace(/^\ufeff/, "").trim();
+  try {
+    const o = JSON.parse(text);
+    let arr = findArray(o) || [o];
+    return arr.map(x => x && x._source ? x._source : x).filter(x => x && typeof x === "object").map(x => flatten(x));
+  } catch (e) {
+    return text.split(/\r?\n/).filter(l => l.trim()).map(l => flatten(JSON.parse(l)));
+  }
+}
+async function readFile(f) {
+  const text = await f.text();
+  const name = f.name.toLowerCase();
+  if (name.endsWith(".csv") || name.endsWith(".tsv")) return parseCSV(text);
+  if (/^\s*[\[{]/.test(text)) return parseJSON(text);
+  return parseCSV(text);
+}
+
+// ============================================================ análise
+const WAF_GROUP = /\{([^{}]*)\}/g;
+function wafRules(m) {
+  if (!truthy(m)) return [];
+  const s = String(m), ids = [];
+  const groups = [...s.matchAll(WAF_GROUP)].map(x => x[1]);
+  for (const g of (groups.length ? groups : [s])) { const r = g.match(/\b(\d{2,6})\b/); if (r) ids.push(r[1]); }
+  return [...new Set(ids.length ? ids : (s.match(/\b\d{3,6}\b/g) || []))];
+}
+function wafDetail(m) {
+  if (!truthy(m)) return [];
+  const g = [...String(m).matchAll(WAF_GROUP)].map(x => x[1].replace(/"/g, "").replace(/\s+/g, " ").trim());
+  return g.length ? g : [String(m)];
+}
+const BOT_PASS = new Set(["", "-", "allow", "allowed", "pass", "monitor", "log", "none", "accept", "continue"]);
+const CACHE_EDGE = new Set(["HIT", "STALE", "UPDATING", "REVALIDATED"]);
+
+const GROUPS = ["WAF bloqueou", "Rate limit (429)", "Firewall / Network List (403)", "WAF learning / só match",
+  "Bot Manager", "Drop / Recusado (4xx)", "Erro na edge (5xx)", "Erro de origem (5xx)"];
+const GROUP_VARS = ["--g1","--g2","--g3","--g4","--g5","--g6","--g7","--g8"];
+const groupColor = g => { const i = GROUPS.indexOf(g); return i >= 0 ? `var(${GROUP_VARS[i]})` : "var(--neutral)"; };
+
+let HAS_UPSTREAM_FIELD = false;
+function analyze(e) {
+  const st = toInt(e.status), upAddr = has(e.upstreamAddr) ? String(e.upstreamAddr) : "";
+  const upSt = has(e.upstreamStatus) ? String(e.upstreamStatus) : "";
+  const cache = String(e.upstreamCacheStatus || "").trim().toUpperCase();
+  const rules = wafRules(e.wafMatch), det = wafDetail(e.wafMatch);
+  const fam = truthy(e.wafAttackFamily) ? ` [${e.wafAttackFamily}]` : "";
+  const wafBlocked = truthy(e.wafBlock) || (toInt(e.wafTotalBlocked) || 0) > 0;
+  const bot = e._bot, botBlock = bot && !BOT_PASS.has(String(bot.action || "").trim().toLowerCase());
+  const applied = [];   // regras aplicadas (lista legível)
+  let group = "", reason = "";
+
+  if (rules.length) applied.push(...det.map(d => `WAF ${wafBlocked ? "(bloqueio)" : truthy(e.wafLearning) ? "(learning)" : "(match)"}: ${d}${fam}`));
+  if (bot) applied.push(`Bot Manager: ação ${bot.action || "-"}${bot.botCategory ? " · categoria " + bot.botCategory : ""}${bot.botScore != null && bot.botScore !== "" ? " · score " + bot.botScore : ""}${bot.matchedRules ? " · regras " + bot.matchedRules : ""}`);
+  if (e._functions && e._functions.length) applied.push(`Edge Function: ${[...new Set(e._functions.map(f => f.functionId).filter(Boolean))].join(", ") || "executada"} (${e._functions.length} linha(s) de log)`);
+
+  if (wafBlocked) { group = "WAF bloqueou"; reason = `WAF bloqueou: regra(s) ${rules.join(",") || "-"}${fam}`; }
+  else if (botBlock) { group = "Bot Manager"; reason = `Bot Manager: ação ${bot.action}`; }
+  else if (st === 429) { group = "Rate limit (429)"; reason = "Rate limit (Firewall: limite de requisições)"; applied.push("Firewall: Rate limit"); }
+  else if (st === 444) { group = "Drop / Recusado (4xx)"; reason = "Firewall: Drop (444)"; applied.push("Firewall: Drop"); }
+  else if (st === 403 && rules.length) { group = "WAF bloqueou"; reason = `WAF: regra(s) ${rules.join(",")}${fam}`; }
+  else if (st === 403 && !upAddr) { group = "Firewall / Network List (403)"; reason = "403 gerado na Azion sem WAF: Firewall (Deny), Network List ou geobloqueio"; applied.push("Firewall: Deny / Network List / geo"); }
+  else if (truthy(e.wafLearning) && rules.length) { group = "WAF learning / só match"; reason = `WAF em learning (bloquearia): regra(s) ${rules.join(",")}${fam}`; }
+  else if (st != null && st >= 500) {
+    if (upAddr && upSt && upSt.startsWith("5")) { group = "Erro de origem (5xx)"; reason = `Origin respondeu ${upSt}`; }
+    else if (upAddr) { group = "Erro de origem (5xx)"; reason = `Sem resposta válida do origin (${upSt || "sem status"}): timeout, conexão recusada ou TLS`; }
+    else { group = "Erro na edge (5xx)"; reason = "Erro gerado na Azion (Function, configuração ou origin inacessível)"; }
+  }
+  else if (st != null && st >= 400 && st !== 404 && !upAddr) { group = "Drop / Recusado (4xx)"; reason = `Recusado na Azion (${st})`; }
+  else if (rules.length) { group = "WAF learning / só match"; reason = `WAF detectou sem bloquear: regra(s) ${rules.join(",")}${fam}`; }
+
+  // onde a conexão encerrou
+  let end, endWhy;
+  if (wafBlocked || botBlock || [429, 444].includes(st) || (st === 403 && !upAddr)) { end = "Azion"; endWhy = reason || "bloqueada na edge"; }
+  else if (upAddr) {
+    end = "Origin";
+    endWhy = upSt ? `foi até o origin ${upAddr}, que respondeu ${upSt}` : `tentou o origin ${upAddr} sem resposta (timeout/conexão)`;
+    if (cache && cache !== "-") endWhy += ` · cache ${cache}`;
+  } else if (CACHE_EDGE.has(cache)) { end = "Azion"; endWhy = `respondida pelo cache da Azion (${cache})`; applied.push(`Cache: ${cache}`); }
+  else if ([301, 302, 303, 307, 308].includes(st)) { end = "Azion"; endWhy = `redirect ${st} (Rules Engine)`; applied.push(`Rules Engine: redirect ${st}`); }
+  else if (e._functions && e._functions.length) { end = "Azion"; endWhy = "respondida por Edge Function"; }
+  else if (!HAS_UPSTREAM_FIELD) { end = "Indeterminado"; endWhy = "o arquivo não tem o campo upstreamAddr (inclua-o na exportação)"; }
+  else if (st != null) { end = "Azion"; endWhy = st >= 500 ? "erro gerado na Azion" : `respondida pela Azion sem ir ao origin (${st})`; }
+  else { end = "Indeterminado"; endWhy = "evento sem status HTTP (ex.: só Bot Manager ou Function)"; }
+
+  if (!group) group = "";
+  e._group = group; e._reason = reason || (end === "Origin" ? "Sem bloqueio" : endWhy);
+  e._end = end; e._endWhy = endWhy; e._rules = rules; e._applied = applied.length ? applied : ["Nenhuma regra de bloqueio identificada"];
+  const keys = [];
+  for (const a of applied) {
+    if (a.startsWith("WAF")) rules.forEach(r => keys.push(`WAF regra ${r}${wafBlocked ? "" : " (não bloqueou)"}`));
+    else if (a.startsWith("Bot Manager")) keys.push(`Bot Manager: ${bot.action || "-"}`);
+    else if (a.startsWith("Edge Function")) keys.push("Edge Function");
+    else keys.push(a);
+  }
+  e._ruleKeys = keys.length ? [...new Set(keys)] : ["Nenhuma"];
+  e._date = parseTs(e.ts);
+  return e;
+}
+function parseTs(ts) {
+  if (!ts && ts !== 0) return null;
+  let s = String(ts).trim();
+  if (/^\d{10,13}$/.test(s)) return new Date(s.length === 10 ? +s * 1000 : +s);
+  s = s.replace(" ", "T");
+  if (/^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?$/.test(s)) s += "Z";
+  let d = new Date(s);
+  if (isNaN(d)) d = new Date(String(ts));  // ex.: "Dec 21, 2026, 13:57:41"
+  return isNaN(d) ? null : d;
+}
+
+// junta HTTP + Bot + Functions pelo Request ID
+function merge(rows) {
+  const http = [], bots = new Map(), fns = new Map(), others = [];
+  for (const r of rows) {
+    const isHttp = has(r.status) || has(r.host) && (has(r.remoteAddress) || has(r.upstreamAddr));
+    const isBot = !has(r.status) && (has(r.action) || has(r.botCategory));
+    const isFn = !has(r.status) && has(r.functionId);
+    if (isBot && r.requestId) bots.set(r.requestId, r);
+    else if (isFn && r.requestId) { if (!fns.has(r.requestId)) fns.set(r.requestId, []); fns.get(r.requestId).push(r); }
+    else if (isHttp) http.push(r);
+    else others.push(r);
+  }
+  const seen = new Set();
+  for (const r of http) {
+    if (r.requestId && bots.has(r.requestId)) { r._bot = bots.get(r.requestId); seen.add(r.requestId); }
+    if (r.requestId && fns.has(r.requestId)) r._functions = fns.get(r.requestId);
+  }
+  // eventos de bot sem HTTP correspondente também viram linhas
+  for (const [rid, b] of bots) if (!seen.has(rid)) http.push(Object.assign({}, b, { _bot: b, _botOnly: true }));
+  return { rows: http, extra: { bots: bots.size, functions: [...fns.values()].reduce((a, b) => a + b.length, 0), ignored: others.length } };
+}
+
+// ============================================================ estado e UI
+const S = { all: [], filtered: [], chips: [], hidden: new Set(), shown: 300, sort: { k: "ts", dir: -1 }, files: [] };
+
+function setTheme(t) { document.documentElement.dataset.theme = t; $("themeBtn").textContent = t === "dark" ? "Tema claro" : "Tema escuro"; localStorage.setItem("azan-theme", t); if (S.all.length) renderChart(); }
+$("themeBtn").onclick = () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+setTheme(localStorage.getItem("azan-theme") || "dark");
+
+const drop = $("drop");
+["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
+drop.addEventListener("drop", e => load([...e.dataTransfer.files]));
+document.addEventListener("dragover", e => e.preventDefault());
+document.addEventListener("drop", e => { e.preventDefault(); if (e.dataTransfer.files.length) load([...e.dataTransfer.files]); });
+$("pickBtn").onclick = () => $("fileIn").click();
+$("fileIn").onchange = e => load([...e.target.files]);
+$("resetBtn").onclick = () => { S.all = []; S.files = []; USED.clear(); $("app").hidden = true; $("drop").hidden = false; $("files").innerHTML = ""; $("fileIn").value = ""; };
+
+async function load(files) {
+  if (!files.length) return;
+  setStatus("Lendo arquivos…");
+  const raw = [];
+  for (const f of files) {
+    try {
+      const rows = await readFile(f);
+      S.files.push({ name: f.name, n: rows.length });
+      for (const r of rows) raw.push(canonical(r));
+    } catch (err) { S.files.push({ name: f.name, n: 0, err: err.message }); }
+  }
+  HAS_UPSTREAM_FIELD = USED.has("upstreamAddr");
+  const m = merge(raw);
+  S.all = S.all.concat(m.rows.map(analyze));
+  S.extra = m.extra;
+  $("files").innerHTML = S.files.map(f => `<span class="file">${esc(f.name)} · ${f.err ? "erro: " + esc(f.err) : fmtN(f.n) + " linhas"}</span>`).join("");
+  $("app").hidden = false; $("drop").hidden = true;
+  setStatus(`${fmtN(S.all.length)} requisições de ${S.files.length} arquivo(s): ${S.files.map(f => esc(f.name)).join(", ")}` +
+    (m.extra.bots ? ` · ${fmtN(m.extra.bots)} eventos do Bot Manager cruzados` : "") +
+    (m.extra.functions ? ` · ${fmtN(m.extra.functions)} logs de Functions cruzados` : "") +
+    (m.extra.ignored ? ` · ${fmtN(m.extra.ignored)} linhas sem dados de requisição ignoradas` : ""));
+  renderFieldMap(); apply();
+}
+function setStatus(msg, err) { const el = $("status"); el.innerHTML = msg; el.className = "status" + (err ? " err" : ""); }
+
+function renderFieldMap() {
+  const want = ["requestId", "ts", "host", "status", "remoteAddress", "upstreamAddr", "upstreamStatus", "upstreamCacheStatus", "wafMatch", "wafBlock", "configurationId"];
+  const missing = want.filter(c => !USED.has(c));
+  $("fieldMap").innerHTML = [...USED.entries()].map(([c, s]) => `<code>${esc(c)}</code> ← ${[...s].map(esc).join(", ")}`).join(" · ") +
+    (missing.length ? `<div style="margin-top:6px;color:var(--critical)">Ausentes no arquivo: ${missing.map(m => `<code>${m}</code>`).join(", ")}. Sem <code>upstreamAddr</code>/<code>upstreamStatus</code> não dá para saber com certeza se a conexão chegou ao origin; inclua esses campos na exportação.</div>` : "");
+}
+
+// filtros
+["q", "fRid", "fHost", "fIp", "fStatus", "fEnd", "fOnly"].forEach(id => $(id).addEventListener("input", () => { S.shown = 300; apply(); }));
+$("clearBtn").onclick = () => { ["q", "fRid", "fHost", "fIp", "fStatus"].forEach(id => $(id).value = ""); $("fEnd").value = ""; $("fOnly").value = "all"; S.chips = []; S.hidden.clear(); apply(); };
+function statusMatch(st, spec) {
+  if (!spec) return true;
+  return spec.split(/[,\s]+/).filter(Boolean).some(p => /^\dxx$/i.test(p) ? String(st ?? "").startsWith(p[0]) : String(st ?? "") === p);
+}
+const CHIP_LBL = { _ruleKey: "Regra", host: "Host", remoteAddress: "IP", upstreamAddr: "Origin", status: "Status", _end: "Encerrou em", _group: "Categoria", configurationId: "Edge App", _cross: "IP×Host×Regra" };
+const crossKey = e => `${e.remoteAddress || "-"} → ${e.host || "-"} → ${e._rules.length ? "WAF " + e._rules.join(",") : (e._group || e._end)}`;
+function chipMatch(e, c) {
+  if (c.field === "_ruleKey") return e._ruleKeys.includes(c.value);
+  if (c.field === "_cross") return crossKey(e) === c.value;
+  return String(e[c.field] ?? "-") === c.value;
+}
+function addChip(field, value) { if (!S.chips.some(c => c.field === field && c.value === value)) S.chips.push({ field, value }); S.shown = 300; apply(); }
+function apply() {
+  const q = $("q").value.trim().toLowerCase(), rid = $("fRid").value.trim().toLowerCase(), host = $("fHost").value.trim().toLowerCase(),
+    ip = $("fIp").value.trim(), stSpec = $("fStatus").value.trim(), endF = $("fEnd").value, only = $("fOnly").value;
+  S.filtered = S.all.filter(e =>
+    (!rid || String(e.requestId || "").toLowerCase().includes(rid)) &&
+    (!host || String(e.host || "").toLowerCase().includes(host)) &&
+    (!ip || String(e.remoteAddress || "").includes(ip)) &&
+    statusMatch(e.status, stSpec) && (!endF || e._end === endF) &&
+    (only === "all" || e._group) && !S.hidden.has(e._group || "Sem bloqueio") &&
+    S.chips.every(c => chipMatch(e, c)) &&
+    (!q || JSON.stringify(e._raw).toLowerCase().includes(q) || e._reason.toLowerCase().includes(q)));
+  const { k, dir } = S.sort;
+  S.filtered.sort((a, b) => {
+    const va = k === "ts" ? (a._date?.getTime() ?? 0) : k === "status" ? (toInt(a.status) ?? -1) : String(a[k] ?? "");
+    const vb = k === "ts" ? (b._date?.getTime() ?? 0) : k === "status" ? (toInt(b.status) ?? -1) : String(b[k] ?? "");
+    return (va > vb ? 1 : va < vb ? -1 : 0) * dir;
+  });
+  $("chips").innerHTML = S.chips.map((c, i) => `<span class="chip">${esc(CHIP_LBL[c.field] || c.field)}: <strong>${esc(c.value)}</strong><button type="button" data-i="${i}" aria-label="Remover">✕</button></span>`).join("");
+  $("chips").querySelectorAll("button").forEach(b => b.onclick = () => { S.chips.splice(+b.dataset.i, 1); apply(); });
+  renderKpis(); renderTable(); renderLegend(); renderChart(); renderRanks();
+}
+
+function countBy(arr, fn) { const m = new Map(); for (const e of arr) for (const k of [].concat(fn(e))) m.set(k, (m.get(k) || 0) + 1); return [...m.entries()].sort((a, b) => b[1] - a[1]); }
+
+function renderKpis() {
+  const ev = S.filtered, n = ev.length || 1;
+  const ends = new Map(countBy(ev, e => e._end)), groups = new Map(countBy(ev.filter(e => e._group), e => e._group));
+  const t = [`<div class="kpi"><div class="lbl">Requisições no filtro</div><div class="val">${fmtN(ev.length)}</div><div class="pct">${fmtN(new Set(ev.map(e => e.remoteAddress)).size)} IPs · ${fmtN(new Set(ev.map(e => e.host)).size)} hosts</div></div>`];
+  for (const [lbl, key] of [["Encerraram na Azion", "Azion"], ["Chegaram ao origin", "Origin"], ["Indeterminado", "Indeterminado"]]) {
+    const k = ends.get(key); if (!k) continue;
+    t.push(`<div class="kpi click" data-f="_end" data-v="${key}"><div class="lbl">${lbl}</div><div class="val">${fmtN(k)}</div><div class="pct">${(100 * k / n).toFixed(1)}%</div></div>`);
+  }
+  for (const g of GROUPS) { const k = groups.get(g); if (!k) continue;
+    t.push(`<div class="kpi click" data-f="_group" data-v="${esc(g)}"><div class="lbl"><span class="dot" style="background:${groupColor(g)}"></span>${esc(g)}</div><div class="val">${fmtN(k)}</div><div class="pct">${(100 * k / n).toFixed(1)}%</div></div>`); }
+  $("kpis").innerHTML = t.join("");
+  $("kpis").querySelectorAll(".kpi.click").forEach(el => el.onclick = () => addChip(el.dataset.f, el.dataset.v));
+}
+
+const COLS = [["requestId", "Request ID"], ["ts", "Timestamp"], ["host", "Host"], ["status", "Status"], ["remoteAddress", "IP de origem"],
+  ["upstreamAddr", "Origin da aplicação"], ["_end", "Encerrou em"], ["_reason", "Regra / motivo"]];
+function renderTable() {
+  const ev = S.filtered, rows = ev.slice(0, S.shown);
+  $("evCount").textContent = `· ${fmtN(ev.length)} no filtro${ev.length > rows.length ? `, mostrando ${fmtN(rows.length)}` : ""}`;
+  const arrow = k => S.sort.k === k ? (S.sort.dir > 0 ? " ▲" : " ▼") : "";
+  $("evTable").innerHTML = `<thead><tr>${COLS.map(([k, l]) => `<th data-k="${k}">${l}${arrow(k)}</th>`).join("")}</tr></thead><tbody>` +
+    rows.map((e, i) => `<tr data-i="${i}" tabindex="0">${COLS.map(([k]) => {
+      if (k === "ts") return `<td class="mono">${esc(e._date ? e._date.toISOString().replace("T", " ").slice(0, 19) + "Z" : e.ts ?? "-")}</td>`;
+      if (k === "_end") return `<td><span class="end"><b>${esc(e._end)}</b></span></td>`;
+      if (k === "_reason") return `<td title="${esc(e._applied.join(" | "))}"><span class="grp"><span class="dot" style="background:${groupColor(e._group)}"></span>${esc(e._reason)}</span></td>`;
+      return `<td class="${["requestId", "remoteAddress", "upstreamAddr"].includes(k) ? "mono" : ""}" title="${esc(e[k])}">${esc(has(e[k]) ? e[k] : "-")}</td>`;
+    }).join("")}</tr>`).join("") + `</tbody>`;
+  $("evTable").querySelectorAll("th").forEach(th => th.onclick = () => { const k = th.dataset.k; S.sort = { k, dir: S.sort.k === k ? -S.sort.dir : -1 }; apply(); });
+  $("evTable").querySelectorAll("tbody tr").forEach(tr => { const open = () => openDetail(rows[+tr.dataset.i]); tr.onclick = open; tr.onkeydown = e => { if (e.key === "Enter") open(); }; });
+  $("moreBtn").hidden = ev.length <= rows.length;
+}
+$("moreBtn").onclick = () => { S.shown += 1000; renderTable(); };
+
+function rankTable(el, rows, field, limit = 12) {
+  if (!rows.length) { el.innerHTML = `<div class="empty">Sem dados.</div>`; return; }
+  const max = rows[0][1];
+  el.innerHTML = `<table class="rank"><tbody>` + rows.slice(0, limit).map(([k, n], i) =>
+    `<tr class="click" data-i="${i}" title="Clique para filtrar"><td class="lbl mono" title="${esc(k)}">${esc(k)}</td><td class="barcell"><div class="bar" style="width:${(100 * n / max).toFixed(1)}%"></div></td><td class="n">${fmtN(n)}</td></tr>`).join("") + `</tbody></table>`;
+  el.querySelectorAll("tr.click").forEach(tr => tr.onclick = () => addChip(field, rows[+tr.dataset.i][0]));
+}
+function renderRanks() {
+  const ev = S.filtered;
+  rankTable($("rkEnd"), countBy(ev, e => e._end), "_end");
+  rankTable($("rkRule"), countBy(ev, e => e._ruleKeys), "_ruleKey", 15);
+  rankTable($("rkHost"), countBy(ev, e => String(e.host ?? "-")), "host");
+  rankTable($("rkIp"), countBy(ev, e => String(e.remoteAddress ?? "-")), "remoteAddress");
+  rankTable($("rkOrigin"), countBy(ev, e => has(e.upstreamAddr) ? String(e.upstreamAddr) : "-"), "upstreamAddr"); $("rkOrigin").querySelectorAll("td.lbl").forEach(td => { if (td.textContent === "-") td.textContent = "— (não foi ao origin)"; });
+  rankTable($("rkStatus"), countBy(ev, e => String(e.status ?? "-")), "status");
+  rankTable($("rkCross"), countBy(ev, crossKey), "_cross", 15);
+  rankTable($("rkCfg"), countBy(ev, e => String(e.configurationId ?? "-")), "configurationId");
+}
+
+// gráfico empilhado por categoria
+function presentGroups() { const s = new Set(S.all.map(e => e._group || "Sem bloqueio")); return [...GROUPS, "Sem bloqueio"].filter(g => s.has(g)); }
+function renderLegend() {
+  const gs = presentGroups();
+  $("legend").innerHTML = gs.length < 2 ? "" : gs.map(g => `<button type="button" data-g="${esc(g)}" class="${S.hidden.has(g) ? "off" : ""}" aria-pressed="${!S.hidden.has(g)}"><span class="dot" style="background:${groupColor(g)}"></span>${esc(g)}</button>`).join("");
+  $("legend").querySelectorAll("button").forEach(b => b.onclick = () => { const g = b.dataset.g; S.hidden.has(g) ? S.hidden.delete(g) : S.hidden.add(g); apply(); });
+}
+const STEPS = [1, 5, 10, 30, 60, 300, 900, 1800, 3600, 10800, 21600, 43200, 86400];
+const fmtUtc = (d, s) => s < 60 ? `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}` : `${pad(d.getUTCDate())}/${pad(d.getUTCMonth() + 1)} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+const stepLbl = s => s < 60 ? `${s} s` : s < 3600 ? `${s / 60} min` : s < 86400 ? `${s / 3600} h` : "1 dia";
+function niceStep(v) { if (v <= 1) return 1; const p = Math.pow(10, Math.floor(Math.log10(v))); for (const k of [1, 2, 5, 10]) if (k * p >= v) return k * p; return 10 * p; }
+function renderChart() {
+  const box = $("chart"), tip = $("tip");
+  box.querySelector("svg")?.remove(); box.querySelector(".empty")?.remove();
+  const ts = S.filtered.map(e => e._date?.getTime()).filter(Boolean);
+  if (!ts.length) { box.insertAdjacentHTML("beforeend", `<div class="empty">Sem timestamps no filtro atual.</div>`); $("bucketLbl").textContent = ""; return; }
+  let lo = ts[0], hi = ts[0]; for (const t of ts) { if (t < lo) lo = t; if (t > hi) hi = t; }
+  const span = Math.max(1, (hi - lo) / 1000), step = STEPS.find(s => span / s <= 60) || 86400;
+  const start = Math.floor(lo / 1000 / step) * step * 1000, n = Math.floor((hi - start) / 1000 / step) + 1;
+  const groups = presentGroups().filter(g => !S.hidden.has(g));
+  const rows = Array.from({ length: n }, (_, i) => ({ t: new Date(start + i * step * 1000), c: {}, total: 0 }));
+  for (const e of S.filtered) { const t = e._date?.getTime(); if (!t) continue; const i = Math.floor((t - start) / 1000 / step); const g = e._group || "Sem bloqueio"; rows[i].c[g] = (rows[i].c[g] || 0) + 1; rows[i].total++; }
+  $("bucketLbl").textContent = `· barras de ${stepLbl(step)} (UTC)`;
+  const W = Math.max(320, box.clientWidth), H = 220, m = { l: 44, r: 8, t: 8, b: 26 }, iw = W - m.l - m.r, ih = H - m.t - m.b;
+  const max = Math.max(1, ...rows.map(r => r.total)), tstep = niceStep(max / 4), nice = Math.ceil(max / tstep) * tstep;
+  const y = v => m.t + ih - (v / nice) * ih, bw = iw / n, gap = Math.min(2, bw * .2), w = Math.max(1, bw - gap);
+  let svg = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="Requisições por intervalo de tempo, empilhadas por categoria">`;
+  for (let v = 0; v <= nice; v += tstep) svg += `<line x1="${m.l}" x2="${W - m.r}" y1="${y(v)}" y2="${y(v)}" stroke="var(--grid)"/><text x="${m.l - 6}" y="${y(v) + 4}" text-anchor="end" font-size="10" fill="var(--text-secondary)">${fmtN(v)}</text>`;
+  const every = Math.ceil(n / Math.max(2, Math.floor(iw / 90)));
+  rows.forEach((r, i) => {
+    const x = m.l + i * bw + gap / 2; let acc = 0;
+    const segs = groups.filter(g => r.c[g]);
+    segs.forEach((g, si) => { const v = r.c[g], y0 = y(acc), y1 = y(acc + v); acc += v; const top = si === segs.length - 1, h = Math.max(0, y0 - y1 - (top ? 0 : 2)), rad = top ? Math.min(4, w / 2, h) : 0;
+      svg += rad > 0 ? `<path d="M${x},${y0}V${y1 + rad}Q${x},${y1} ${x + rad},${y1}H${x + w - rad}Q${x + w},${y1} ${x + w},${y1 + rad}V${y0}Z" fill="${groupColor(g)}"/>` : `<rect x="${x}" y="${y0 - h}" width="${w}" height="${h}" fill="${groupColor(g)}"/>`; });
+    if (i % every === 0 && x + w / 2 < W - m.r - 28) svg += `<text x="${x + w / 2}" y="${H - 8}" text-anchor="middle" font-size="10" fill="var(--text-secondary)">${fmtUtc(r.t, step)}</text>`;
+    svg += `<rect class="hit" data-i="${i}" x="${m.l + i * bw}" y="${m.t}" width="${bw}" height="${ih}" fill="transparent"/>`;
+  });
+  svg += `<line x1="${m.l}" x2="${W - m.r}" y1="${y(0)}" y2="${y(0)}" stroke="var(--neutral)"/></svg>`;
+  box.insertAdjacentHTML("afterbegin", svg);
+  box.querySelectorAll("rect.hit").forEach(h => {
+    h.onmousemove = ev => { const r = rows[+h.dataset.i];
+      tip.innerHTML = `<div class="t">${fmtUtc(r.t, step)} UTC · ${stepLbl(step)}</div>` + groups.filter(g => r.c[g]).map(g => `<div class="row"><span><span class="dot" style="background:${groupColor(g)}"></span>${esc(g)}</span><strong>${fmtN(r.c[g])}</strong></div>`).join("") + `<div class="row" style="margin-top:4px;border-top:1px solid var(--border);padding-top:4px"><span>Total</span><strong>${fmtN(r.total)}</strong></div>`;
+      tip.style.display = "block"; const bx = box.getBoundingClientRect(); let lx = ev.clientX - bx.left + 14; if (lx + tip.offsetWidth > bx.width) lx = ev.clientX - bx.left - tip.offsetWidth - 14;
+      tip.style.left = lx + "px"; tip.style.top = Math.max(0, ev.clientY - bx.top - 20) + "px"; h.setAttribute("fill", "rgba(127,127,127,.08)"); };
+    h.onmouseleave = () => { tip.style.display = "none"; h.setAttribute("fill", "transparent"); };
+  });
+}
+window.addEventListener("resize", () => { if (S.all.length) renderChart(); });
+
+// detalhe da requisição
+function kv(o) { return `<div class="kv">` + Object.keys(o).filter(k => !k.startsWith("_") && o[k] !== "" && o[k] != null).sort().map(k => `<div class="mono">${esc(k)}</div><div class="mono">${esc(o[k])}</div>`).join("") + `</div>`; }
+function openDetail(e) {
+  $("dwTitle").textContent = `Request ${e.requestId || "(sem ID)"}`;
+  const stopAt = e._end === "Azion" ? "edge" : e._end === "Origin" ? "origin" : "";
+  const node = (lbl, cls) => `<span class="node ${cls}">${esc(lbl)}</span>`;
+  const flow = `<div class="flow">${node("Cliente " + (e.remoteAddress || "?"), "")}<span class="arrow">→</span>${node("Azion (" + (e.host || "host?") + ")", stopAt === "edge" ? "stop" : "")}<span class="arrow">→</span>${node("Origin " + (has(e.upstreamAddr) ? e.upstreamAddr : "—"), stopAt === "origin" ? "stop" : stopAt === "edge" ? "dim" : "")}</div>`;
+  const others = S.all.filter(x => x !== e && x.remoteAddress && x.remoteAddress === e.remoteAddress);
+  $("dwBody").innerHTML =
+    `<div class="verdict" style="border-left-color:${groupColor(e._group)}"><strong>Encerrou em: ${esc(e._end)}</strong> — ${esc(e._endWhy)}${e._group ? `<br>Categoria: ${esc(e._group)}` : ""}${e._reason !== e._endWhy && e._group ? ` · ${esc(e._reason)}` : ""}</div>` + flow +
+    `<div class="kv">
+      <div>Request ID</div><div class="mono">${esc(e.requestId || "-")}</div>
+      <div>Timestamp</div><div class="mono">${esc(e.ts ?? "-")}${e._date ? ` (${esc(e._date.toISOString())})` : ""}</div>
+      <div>Host</div><div class="mono">${esc(e.host || "-")}</div>
+      <div>Método / URI</div><div class="mono">${esc((e.requestMethod || "") + " " + (e.requestUri || ""))}</div>
+      <div>Status</div><div class="mono">${esc(e.status ?? "-")}${has(e.upstreamStatus) ? ` (origin respondeu ${esc(e.upstreamStatus)})` : ""}</div>
+      <div>IP de origem</div><div class="mono">${esc(e.remoteAddress || "-")}${e.geolocCountryName ? " · " + esc(e.geolocCountryName) : ""}${e.geolocAsn ? " · " + esc(e.geolocAsn) : ""}</div>
+      <div>Origin da aplicação</div><div class="mono">${esc(has(e.upstreamAddr) ? e.upstreamAddr : "— (não foi ao origin)")}</div>
+      <div>Edge Application</div><div class="mono">${esc(e.configurationId || "-")}</div>
+      <div>Cache</div><div class="mono">${esc(e.upstreamCacheStatus || "-")}</div>
+    </div>
+    <div class="ds-title">Regras aplicadas</div><ul class="rules">${e._applied.map(a => `<li>${esc(a)}</li>`).join("")}</ul>
+    <div class="actions">
+      <button type="button" data-f="remoteAddress" data-v="${esc(e.remoteAddress ?? "-")}">Filtrar este IP (${fmtN(others.length + 1)} req.)</button>
+      <button type="button" data-f="host" data-v="${esc(e.host ?? "-")}">Filtrar este host</button>
+      ${e._ruleKeys.filter(k => k !== "Nenhuma").map(k => `<button type="button" data-f="_ruleKey" data-v="${esc(k)}">Filtrar ${esc(k)}</button>`).join("")}
+    </div>` +
+    (e._bot && !e._botOnly ? `<div class="ds-title">Bot Manager (mesmo Request ID)</div>` + kv(e._bot._raw || e._bot) : "") +
+    (e._functions ? `<div class="ds-title">Edge Functions (mesmo Request ID)</div>` + e._functions.map(f => kv(f._raw || f)).join("<hr style='border:0;border-top:1px solid var(--border)'>") : "") +
+    `<div class="ds-title">Todos os campos do log</div>` + kv(e._raw);
+  $("dwBody").querySelectorAll("button[data-f]").forEach(b => b.onclick = () => { addChip(b.dataset.f, b.dataset.v); closeDrawer(); });
+  $("drawer").classList.add("open");
+}
+function closeDrawer() { $("drawer").classList.remove("open"); }
+$("dwClose").onclick = closeDrawer;
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(); });
+
+// exportação
+$("csvBtn").onclick = () => {
+  const cols = [["requestId", "Request ID"], ["ts", "Timestamp"], ["host", "Host"], ["status", "Status"], ["remoteAddress", "IP de origem"],
+    ["upstreamAddr", "Origin da aplicacao"], ["upstreamStatus", "Status do origin"], ["_end", "Encerrou em"], ["_endWhy", "Detalhe do encerramento"],
+    ["_group", "Categoria"], ["_reason", "Regra / motivo"], ["_applied", "Regras aplicadas"], ["requestMethod", "Metodo"], ["requestUri", "URI"],
+    ["configurationId", "Edge Application"], ["upstreamCacheStatus", "Cache"], ["geolocCountryName", "Pais"], ["geolocAsn", "ASN"], ["httpUserAgent", "User-Agent"]];
+  const q = v => { let s = Array.isArray(v) ? v.join(" | ") : String(v ?? ""); if (/^[=+\-@]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
+  const csv = [cols.map(c => c[1]).join(";")].concat(S.filtered.map(e => cols.map(([k]) => q(e[k])).join(";"))).join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }));
+  a.download = `analise-azion-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.csv`; a.click();
+};
+</script>
+</body>
+</html>
