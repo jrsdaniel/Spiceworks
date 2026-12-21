@@ -1487,9 +1487,14 @@ class DashboardState:
                            ("requestId", "requestId"), ("configurationId", "configurationId")):
             v = (q.get(key) or "").strip()
             if v:
-                if field == "requestUri" and "%" not in v:
-                    v = f"%{v}%"
-                where.append(f"{field} {'like' if '%' in v else 'eq'} {v}")
+                if field in ("requestUri", "host") and "%" not in v and not v.startswith("="):
+                    v = f"%{v}%"  # "contém"; use =valor para busca exata
+                v = v.lstrip("=")
+                op = "like" if "%" in v else "eq"
+                if op == "like" and field == "host" and self.schema.available and \
+                        "Ilike" in self.schema.filter_ops(self.schema.http_dataset).get("host", {}):
+                    op = "ilike"
+                where.append(f"{field} {op} {v}")
         if (q.get("status") or "").strip():
             where.append(f"status in {q['status'].strip()}")
         blocks_only = q.get("mode", "blocks") == "blocks"
