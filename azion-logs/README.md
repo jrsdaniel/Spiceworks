@@ -2,6 +2,15 @@
 
 CLI em Python (sem dependências) que consulta a API GraphQL de eventos da Azion. Ela faz o mesmo que a tela **Real-Time Events → Add filter** (todos os campos e operadores), só que por script, e **cruza IP, Request ID, Host, URI e Edge Application** para mostrar qual regra está bloqueando: WAF, rate limit, firewall/network list, erro de origem.
 
+## Instalação (sem precisar de git)
+
+Você precisa só do **Python 3.8+** e destes dois arquivos na mesma pasta: `azion_logs.py` e `dashboard.html`.
+
+- **Pelo navegador:** na página do repositório no GitHub, clique em **Code → Download ZIP**, extraia e entre na pasta `azion-logs`.
+- **Ou baixe só os dois arquivos** (abra cada um no GitHub → botão **Download raw file**).
+
+No Windows, instale o Python em python.org (marque *Add python.exe to PATH*) e use `python` em vez de `python3`.
+
 ## Configuração
 
 ```bash
@@ -87,6 +96,26 @@ Como cada evento é classificado:
 python3 azion_logs.py tail --blocks-only                 # só bloqueios, a cada 15 s
 python3 azion_logs.py tail -w "host eq www.site.com" -f jsonl >> eventos.jsonl
 ```
+
+## 6. Dashboard no navegador
+
+```bash
+python3 azion_logs.py dashboard                 # abre http://127.0.0.1:8080
+python3 azion_logs.py dashboard --port 9000
+python3 azion_logs.py dashboard -i brutos.jsonl # sem API: analisa um arquivo salvo
+```
+
+O comando sobe um servidor **local** (só em 127.0.0.1). O token fica nele, nunca na página: o navegador conversa apenas com o script, e o script conversa com a Azion.
+
+Na tela:
+- **Filtros:** período (ou datas em UTC), host, IP, trecho de URI, status, Request ID, "só bloqueios" ou "todos", e filtros avançados com qualquer campo e operador (AND e OR).
+- **Cartões** por categoria de bloqueio. Clique para filtrar.
+- **Gráfico** de bloqueios ao longo do tempo, empilhado por categoria. Tem tooltip, a legenda liga e desliga categorias, e há uma visão em tabela.
+- **Regras WAF** com família, exemplo de match (regra, zona, valor), hosts, IPs únicos, URI mais comum e um Request ID de exemplo.
+- **Rankings** de IP, host, IP × Host × Regra, URI, Edge App, país/ASN, user-agent e status. **Clique em qualquer linha** para filtrar o dashboard inteiro; os filtros aparecem como etiquetas removíveis.
+- **Tabela de eventos** com busca e botão **Exportar CSV** (com o filtro atual).
+- **Detalhe do Request ID:** clique no ID para ver o veredito (o que bloqueou e por quê), o WAF match, todos os campos e o mesmo Request ID nos outros datasets (Functions etc.). Também dá para **rastrear tudo do IP nas últimas 24 h**, inclusive as requisições que não foram bloqueadas.
+- Tema escuro ou claro e atualização automática a cada 30 s.
 
 ## Automação (cron)
 

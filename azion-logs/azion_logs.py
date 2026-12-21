@@ -14,6 +14,7 @@ Comandos:
   trace     Rastreia um IP / Request ID / Host / URI em todos os datasets.
   blocks    Relatório de bloqueios: quem bloqueou, qual regra, quais IPs/hosts.
   tail      Acompanha eventos novos em tempo real (ex.: só bloqueios).
+  dashboard Dashboard local no navegador (gráficos, rankings, filtros).
 
 Autenticação: export AZION_TOKEN="seu_personal_token"
 Use `python3 azion_logs.py <comando> -h` para ver todas as opções.
@@ -960,6 +961,30 @@ def match_local(v, op, val) -> bool:
     return True
 
 
+def fetch_http(client: Client, schema: Schema, begin, end, where: list[str], blocks_only=True,
+               include_5xx=True, max_rows=20000, page_size=1000, any_extra: list[str] | None = None) -> list[dict]:
+    """Busca eventos HTTP. Com blocks_only, traz só bloqueios/erros (403, 429, WAF, 5xx...)."""
+    ds = "httpEvents"
+    cols = resolve_columns(schema, ds, ANALYSIS_FIELDS if schema.available else FALLBACK_HTTP_FIELDS, quiet=True)
+    any_of = list(any_extra or [])
+    if blocks_only and not any_of:
+        any_of.append("status in " + ",".join(str(s) for s in BLOCK_STATUS if include_5xx or s < 500))
+        if schema.available:
+            ops = schema.filter_ops(ds)
+            if "Eq" in ops.get("wafBlock", {}):
+                any_of.append("wafBlock eq 1")
+            if "IsNull" in ops.get("wafMatch", {}):
+                any_of.append("wafMatch isnull false")
+    try:
+        filters = build_filter(schema, ds, begin, end, where, any_of)
+    except SystemExit as e:
+        if blocks_only and ("wafBlock" in str(e) or "wafMatch" in str(e)):
+            filters = build_filter(schema, ds, begin, end, where, any_of[:1])
+        else:
+            raise
+    return fetch(client, schema, ds, filters, cols, max_rows, page_size)
+
+
 def cmd_blocks(args):
     if args.input:
         events = load_file(args.input)
@@ -968,34 +993,14 @@ def cmd_blocks(args):
         client = get_client(args)
         schema = load_schema(client, refresh=args.refresh_schema, disabled=args.no_introspection)
         begin, end = time_window(args)
-        ds = "httpEvents"
-        cols = resolve_columns(schema, ds, ANALYSIS_FIELDS if schema.available else FALLBACK_HTTP_FIELDS, quiet=True)
-        any_of = []
-        if not args.all:
-            statuses = ",".join(str(s) for s in BLOCK_STATUS)
-            any_of.append(f"status in {statuses}")
-            if schema.available:
-                ops = schema.filter_ops(ds)
-                if "Eq" in ops.get("wafBlock", {}):
-                    any_of.append("wafBlock eq 1")
-                if "IsNull" in ops.get("wafMatch", {}):
-                    any_of.append("wafMatch isnull false")
-            if args.include_5xx is False:
-                any_of[0] = "status in " + ",".join(str(s) for s in BLOCK_STATUS if s < 500)
         where = list(args.where or [])
         if args.host:
             where.append(f"host {'like' if '%' in args.host else 'eq'} {args.host}")
         if args.ip:
             where.append(f"remoteAddress eq {args.ip}")
-        try:
-            filters = build_filter(schema, ds, begin, end, where, any_of)
-        except SystemExit as e:
-            if "wafBlock" in str(e) or "wafMatch" in str(e):
-                filters = build_filter(schema, ds, begin, end, where, any_of[:1])
-            else:
-                raise
         log(f"Buscando eventos de {fmt_ts(begin)} até {fmt_ts(end)} UTC ...")
-        events = fetch(client, schema, ds, filters, cols, args.max, args.page_size)
+        events = fetch_http(client, schema, begin, end, where, blocks_only=not args.all,
+                            include_5xx=args.include_5xx, max_rows=args.max, page_size=args.page_size)
         title = f"Relatório de bloqueios — {fmt_ts(begin)} → {fmt_ts(end)} UTC"
         if args.raw:
             write_rows(events, "jsonl", [], args.raw)
@@ -1065,6 +1070,226 @@ def cmd_tail(args):
 
 
 # --------------------------------------------------------------------------- #
+# Dashboard local (navegador)
+# --------------------------------------------------------------------------- #
+CATEGORY_GROUPS = [  # (prefixo da categoria, grupo exibido) - ordem fixa = cor fixa no dashboard
+    ("WAF - bloqueado", "WAF bloqueou"),
+    ("Rate limit", "Rate limit (429)"),
+    ("403 sem WAF", "Firewall / Network List (403)"),
+    ("WAF - learning", "WAF learning / só match"),
+    ("WAF - match", "WAF learning / só match"),
+    ("Firewall - Drop", "Drop (444)"),
+    ("Recusado", "Recusado (4xx)"),
+    ("Erro na edge", "Erro na edge (5xx)"),
+    ("Erro de origem", "Erro de origem (5xx)"),
+]
+
+
+def category_group(cat: str) -> str:
+    for prefix, group in CATEGORY_GROUPS:
+        if cat.startswith(prefix):
+            return group
+    return "Sem bloqueio"
+
+
+def enrich(e: dict) -> dict:
+    cat, why = classify(e)
+    r = dict(e)
+    r["_categoria"] = cat
+    r["_grupo"] = category_group(cat)
+    r["_motivo"] = why
+    r["_regras_waf"] = waf_rules(e.get("wafMatch"))
+    r["_waf_detalhe"] = waf_detail(e.get("wafMatch"))
+    return r
+
+
+class DashboardState:
+    def __init__(self, args):
+        self.args = args
+        self.input_rows = load_file(args.input) if args.input else None
+        self.client = None if args.input else get_client(args)
+        self.schema = Schema(None) if args.input else load_schema(
+            self.client, refresh=args.refresh_schema, disabled=args.no_introspection)
+
+    def meta(self) -> dict:
+        out = {"offline": self.input_rows is not None, "groups": list(dict.fromkeys([g for _, g in CATEGORY_GROUPS] + ["Sem bloqueio"])),
+               "datasets": sorted(self.schema.datasets) if self.schema.available else ["httpEvents"],
+               "fields": {}, "operators": OPERATORS}
+        if self.schema.available and "httpEvents" in self.schema.datasets:
+            out["fields"] = {f: sorted(o for o in ops if o != "(raw)")
+                             for f, ops in self.schema.filter_ops("httpEvents").items() if f != "__logic__"}
+        else:
+            out["fields"] = {f: ["Eq", "Ne", "In", "Like"] for f in FALLBACK_HTTP_FIELDS}
+        return out
+
+    def events(self, q: dict) -> dict:
+        t0 = time.time()
+        end = parse_time(q.get("until") or "now", utcnow())
+        begin = parse_time(q.get("since") or "1h", end - dt.timedelta(hours=1))
+        where = [w.strip() for w in q.get("where") or [] if w.strip()]
+        any_of = [w.strip() for w in q.get("any") or [] if w.strip()]
+        for key, field in (("host", "host"), ("ip", "remoteAddress"), ("uri", "requestUri"),
+                           ("requestId", "requestId"), ("configurationId", "configurationId")):
+            v = (q.get(key) or "").strip()
+            if v:
+                if field == "requestUri" and "%" not in v:
+                    v = f"%{v}%"
+                where.append(f"{field} {'like' if '%' in v else 'eq'} {v}")
+        if (q.get("status") or "").strip():
+            where.append(f"status in {q['status'].strip()}")
+        blocks_only = q.get("mode", "blocks") == "blocks"
+        max_rows = max(1, min(int(q.get("max") or 5000), 100000))
+        if self.input_rows is not None:
+            rows = []
+            for r in self.input_rows:
+                ts = parse_event_ts(r.get("ts"))
+                if ts and not (begin <= ts <= end) and not q.get("ignoreTime"):
+                    continue
+                ok = True
+                for w in where:
+                    k, val = parse_condition(w, Schema(None), "httpEvents")
+                    fld = re.match(r"([A-Za-z0-9_]+?)(%s)$" % "|".join(OPERATORS), k)
+                    if fld and not match_local(r.get(fld.group(1)), fld.group(2), val):
+                        ok = False
+                        break
+                if ok:
+                    rows.append(r)
+            rows = rows[:max_rows]
+        else:
+            rows = fetch_http(self.client, self.schema, begin, end, where, blocks_only=blocks_only,
+                              include_5xx=q.get("include5xx", True), max_rows=max_rows,
+                              page_size=self.args.page_size, any_extra=any_of)
+        enriched = [enrich(r) for r in rows]
+        if blocks_only:
+            enriched = [r for r in enriched if r["_grupo"] != "Sem bloqueio"]
+        return {"since": fmt_ts(begin), "until": fmt_ts(end), "count": len(enriched),
+                "truncated": len(rows) >= max_rows, "elapsed": round(time.time() - t0, 2),
+                "events": enriched}
+
+    def trace(self, q: dict) -> dict:
+        rid, ip = (q.get("requestId") or "").strip(), (q.get("ip") or "").strip()
+        conds = []
+        if rid:
+            conds.append(("requestId", f"requestId eq {rid}"))
+        if ip:
+            conds.append(("remoteAddress", f"remoteAddress eq {ip}"))
+        if not conds:
+            raise ValueError("Informe requestId ou ip")
+        if self.input_rows is not None:
+            rows = [r for r in self.input_rows if (not rid or r.get("requestId") == rid)
+                    and (not ip or r.get("remoteAddress") == ip)]
+            return {"results": {"httpEvents": [enrich(r) for r in rows[:500]]}}
+        end = parse_time(q.get("until") or "now", utcnow())
+        begin = parse_time(q.get("since") or "24h", end - dt.timedelta(hours=24))
+        need = {f for f, _ in conds}
+        datasets = [ds for ds in sorted(self.schema.datasets) if need <= set(self.schema.filter_ops(ds))] \
+            if self.schema.available else ["httpEvents"]
+        datasets.sort(key=lambda d: d != "httpEvents")
+        results, errors = {}, {}
+        for ds in datasets:
+            try:
+                flt = build_filter(self.schema, ds, begin, end, [c for _, c in conds], [])
+                rows = fetch(self.client, self.schema, ds, flt, resolve_columns(self.schema, ds, None, quiet=True),
+                             500 if rid else 2000, self.args.page_size)
+            except (GraphQLError, SystemExit) as e:
+                errors[ds] = str(e)
+                continue
+            if rows:
+                results[ds] = [enrich(r) if "status" in r else r for r in rows]
+        return {"results": results, "errors": errors}
+
+
+def make_handler(state: DashboardState, html_path: str, port: int):
+    import http.server
+
+    allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        server_version = "azion-logs-dashboard"
+
+        def log_message(self, fmt, *a):
+            if state.args.verbose:
+                log("[http] " + fmt % a)
+
+        def _send(self, code, body: bytes, ctype="application/json; charset=utf-8"):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _json(self, code, obj):
+            self._send(code, json.dumps(obj, ensure_ascii=False, default=str).encode())
+
+        def _guard(self) -> bool:
+            # só aceita chamadas da própria página (protege o token contra outros sites)
+            if self.headers.get("Host") not in allowed_hosts:
+                self._send(403, b"host nao permitido", "text/plain")
+                return False
+            return True
+
+        def do_GET(self):
+            if not self._guard():
+                return
+            path = self.path.split("?")[0]
+            if path in ("/", "/index.html"):
+                with open(html_path, "rb") as f:
+                    self._send(200, f.read(), "text/html; charset=utf-8")
+            elif path == "/api/meta":
+                self._json(200, state.meta())
+            else:
+                self._send(404, b"not found", "text/plain")
+
+        def do_POST(self):
+            if not self._guard():
+                return
+            if not (self.headers.get("Content-Type") or "").startswith("application/json"):
+                self._send(415, b"use application/json", "text/plain")
+                return
+            try:
+                q = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+                if self.path == "/api/events":
+                    self._json(200, state.events(q))
+                elif self.path == "/api/trace":
+                    self._json(200, state.trace(q))
+                else:
+                    self._send(404, b"not found", "text/plain")
+            except SystemExit as e:  # erros de filtro/validação
+                self._json(400, {"error": str(e)})
+            except (GraphQLError, ValueError) as e:
+                self._json(502 if isinstance(e, GraphQLError) else 400, {"error": str(e)})
+            except Exception as e:  # noqa
+                self._json(500, {"error": f"{type(e).__name__}: {e}"})
+
+    return Handler
+
+
+def cmd_dashboard(args):
+    import http.server
+    import webbrowser
+    html_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dashboard.html")
+    if not os.path.exists(html_path):
+        raise SystemExit(f"Arquivo {html_path} não encontrado (deixe dashboard.html na mesma pasta do script).")
+    state = DashboardState(args)
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(state, html_path, args.port))
+    url = f"http://127.0.0.1:{args.port}/"
+    log(f"Dashboard em {url}  (Ctrl+C para encerrar)" + ("  [modo arquivo]" if args.input else ""))
+    if not args.no_browser:
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+
+
+# --------------------------------------------------------------------------- #
 # CLI
 # --------------------------------------------------------------------------- #
 def main(argv=None):
@@ -1081,6 +1306,7 @@ def main(argv=None):
   azion_logs.py trace --ip 200.248.78.99 -s 24h
   azion_logs.py blocks -s 6h -o relatorio.md --csv bloqueios.csv
   azion_logs.py tail --blocks-only
+  azion_logs.py dashboard                    # abre http://127.0.0.1:8080
 
 Operadores: eq ne in notIn like ilike notLike gt gte lt lte range isNull
 (ou = != > >= < <= ~ ~*).  like usa %: "requestUri like %/login%".
@@ -1155,6 +1381,13 @@ in: "status in 403,429".  range: "status range 400..499".""")
     sp.add_argument("-f", "--format", choices=["text", "jsonl"], default="text")
     common(sp, window=False)
     sp.set_defaults(func=cmd_tail)
+
+    sp = sub.add_parser("dashboard", help="Abre um dashboard local no navegador")
+    sp.add_argument("--port", type=int, default=8080)
+    sp.add_argument("--no-browser", action="store_true", help="Não abre o navegador automaticamente")
+    sp.add_argument("-i", "--input", help="Usa um arquivo (json/jsonl/csv) em vez da API")
+    common(sp, window=False)
+    sp.set_defaults(func=cmd_dashboard)
 
     args = p.parse_args(argv)
     try:

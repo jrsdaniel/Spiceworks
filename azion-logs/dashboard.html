@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Azion Logs · Dashboard de bloqueios</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #111111; --surface-1: #191919; --surface-2: #222222; --border: #2e2e2e;
+  --text-primary: #efefef; --text-secondary: #9c9c9c; --accent: #338ced;
+  --grid: #2b2b2b; --neutral: #5c5c5c; --chip: #262c36;
+  --g1: #338ced; --g2: #e76624; --g3: #00a888; --g4: #d28e05;
+  --g5: #e24d8b; --g6: #0aac23; --g7: #9887ef; --g8: #eb6263;
+  --bar: #338ced; --critical: #dc3c3d;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f6f6f6; --surface-1: #ffffff; --surface-2: #f2f2f2; --border: #e2e2e2;
+  --text-primary: #191919; --text-secondary: #666666; --accent: #257de0;
+  --grid: #ececec; --neutral: #b5b5b5; --chip: #e7eefa;
+  --g1: #257de0; --g2: #f47230; --g3: #00b894; --g4: #f2a600;
+  --g5: #ee7fac; --g6: #008a17; --g7: #6a4ce2; --g8: #ec4647;
+  --bar: #257de0;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--text-primary);
+  font: 13px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+header { display: flex; align-items: center; gap: 16px; padding: 14px 20px; border-bottom: 1px solid var(--border); background: var(--surface-1); }
+header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+header .sub { color: var(--text-secondary); }
+header .spacer { flex: 1; }
+main { padding: 16px 20px 60px; max-width: 1600px; margin: 0 auto; }
+button, input, select, textarea { font: inherit; color: var(--text-primary); background: var(--surface-2);
+  border: 1px solid var(--border); border-radius: 6px; padding: 6px 9px; }
+button { cursor: pointer; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+button.ghost { background: transparent; }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+label.f { display: flex; flex-direction: column; gap: 3px; color: var(--text-secondary); font-size: 11px; }
+.filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; background: var(--surface-1);
+  border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+.filters input[type=text] { width: 170px; }
+.filters .grow { flex: 1; }
+details.adv { margin-top: 8px; }
+details.adv summary { cursor: pointer; color: var(--text-secondary); }
+.adv-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; margin-top: 8px; }
+.adv-grid textarea { width: 100%; min-height: 70px; resize: vertical; }
+.help { color: var(--text-secondary); font-size: 12px; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 12px 0 0; min-height: 4px; }
+.chip { background: var(--chip); border: 1px solid var(--border); border-radius: 999px; padding: 3px 10px; display: inline-flex; gap: 6px; align-items: center; }
+.chip button { background: none; border: 0; padding: 0 2px; color: var(--text-secondary); }
+.status { margin: 12px 0; color: var(--text-secondary); min-height: 18px; }
+.status.err { color: var(--critical); }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+.kpi { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; cursor: default; }
+.kpi.click { cursor: pointer; }
+.kpi .lbl { color: var(--text-secondary); font-size: 11px; display: flex; align-items: center; gap: 6px; }
+.kpi .val { font-size: 24px; font-weight: 600; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.kpi .pct { color: var(--text-secondary); font-size: 11px; }
+.dot { width: 9px; height: 9px; border-radius: 3px; display: inline-block; flex: none; }
+.panel { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 14px; margin-top: 14px; }
+.panel h2 { font-size: 13px; margin: 0 0 10px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+.panel h2 .right { margin-left: auto; display: flex; gap: 6px; }
+.panel h2 small { color: var(--text-secondary); font-weight: 400; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-bottom: 8px; }
+.legend button { background: none; border: 0; padding: 2px 0; display: inline-flex; align-items: center; gap: 6px; color: var(--text-primary); }
+.legend button.off { opacity: .35; }
+#chart { position: relative; }
+#chart svg { display: block; width: 100%; }
+.tooltip { position: absolute; pointer-events: none; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px;
+  padding: 8px 10px; box-shadow: 0 6px 20px rgba(0,0,0,.35); min-width: 180px; z-index: 5; display: none; }
+.tooltip .row { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.tooltip .row span:first-child { display: inline-flex; gap: 6px; align-items: center; }
+.tooltip .t { color: var(--text-secondary); margin-bottom: 4px; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 14px; }
+.grid2 .panel { margin-top: 0; }
+.rank { width: 100%; border-collapse: collapse; }
+.rank td, .rank th { padding: 5px 6px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; }
+.rank th { color: var(--text-secondary); font-weight: 500; font-size: 11px; }
+.rank tr.click { cursor: pointer; }
+.rank tr.click:hover td { background: var(--surface-2); }
+.rank td.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; width: 1%; }
+.rank .lbl { max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.barcell { width: 32%; }
+.bar { height: 8px; background: var(--bar); border-radius: 0 4px 4px 0; min-width: 2px; }
+.empty { color: var(--text-secondary); padding: 10px 0; }
+.tbl-wrap { overflow: auto; max-height: 620px; }
+table.ev { width: 100%; border-collapse: collapse; }
+table.ev th { position: sticky; top: 0; background: var(--surface-1); text-align: left; color: var(--text-secondary); font-weight: 500; font-size: 11px; padding: 6px; border-bottom: 1px solid var(--border); }
+table.ev td { padding: 5px 6px; border-bottom: 1px solid var(--border); white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
+table.ev tr:hover td { background: var(--surface-2); }
+a.rid { color: var(--accent); cursor: pointer; text-decoration: none; }
+a.rid:hover { text-decoration: underline; }
+.grp { display: inline-flex; align-items: center; gap: 6px; }
+.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(720px, 96vw); background: var(--surface-1);
+  border-left: 1px solid var(--border); box-shadow: -10px 0 30px rgba(0,0,0,.4); transform: translateX(105%);
+  transition: transform .18s ease; z-index: 20; display: flex; flex-direction: column; }
+.drawer.open { transform: none; }
+.drawer .hd { padding: 14px 16px; border-bottom: 1px solid var(--border); display: flex; gap: 10px; align-items: center; }
+.drawer .bd { padding: 14px 16px; overflow: auto; }
+.kv { display: grid; grid-template-columns: 190px 1fr; gap: 3px 10px; }
+.kv div:nth-child(odd) { color: var(--text-secondary); }
+.kv div:nth-child(even) { word-break: break-all; }
+.verdict { padding: 10px 12px; border-radius: 8px; background: var(--surface-2); border-left: 4px solid var(--accent); margin-bottom: 12px; }
+.actions { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0; }
+.ds-title { margin: 16px 0 6px; font-weight: 600; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+@media (max-width: 700px) { .adv-grid { grid-template-columns: 1fr; } .grid2 { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Azion Logs · Bloqueios e rastreamento</h1>
+    <div class="sub" id="source">Real-Time Events (HTTP)</div>
+  </div>
+  <div class="spacer"></div>
+  <button class="ghost" id="themeBtn" title="Alternar tema claro/escuro">Tema claro</button>
+</header>
+
+<main>
+  <form class="filters" id="filters" autocomplete="off">
+    <label class="f">Período
+      <select id="period">
+        <option value="15m">Últimos 15 min</option>
+        <option value="1h" selected>Última 1 h</option>
+        <option value="6h">Últimas 6 h</option>
+        <option value="24h">Últimas 24 h</option>
+        <option value="3d">Últimos 3 dias</option>
+        <option value="7d">Últimos 7 dias</option>
+        <option value="custom">Personalizado (UTC)</option>
+        <option value="all" hidden>Arquivo inteiro</option>
+      </select>
+    </label>
+    <label class="f" id="fromWrap" hidden>De (UTC)<input type="datetime-local" id="from" step="1"></label>
+    <label class="f" id="toWrap" hidden>Até (UTC)<input type="datetime-local" id="to" step="1"></label>
+    <label class="f">Host / site<input type="text" id="host" placeholder="api.site.com ou %site%"></label>
+    <label class="f">IP<input type="text" id="ip" placeholder="200.248.78.99"></label>
+    <label class="f">URI contém<input type="text" id="uri" placeholder="/login"></label>
+    <label class="f">Status<input type="text" id="statusIn" placeholder="403,429" style="width:110px"></label>
+    <label class="f">Request ID<input type="text" id="requestId" placeholder="opcional"></label>
+    <label class="f">Trazer
+      <select id="mode"><option value="blocks">Só bloqueios/erros</option><option value="all">Todos os eventos</option></select>
+    </label>
+    <label class="f">Máx. eventos<input type="number" id="max" value="5000" min="100" max="100000" step="100" style="width:100px"></label>
+    <div class="grow"></div>
+    <label class="f" style="flex-direction:row;align-items:center;gap:6px;color:var(--text-primary)">
+      <input type="checkbox" id="auto"> Atualizar a cada 30 s</label>
+    <button class="primary" type="submit" id="runBtn">Consultar</button>
+    <div style="flex-basis:100%"></div>
+    <details class="adv" style="flex-basis:100%">
+      <summary>Filtros avançados (qualquer campo e operador)</summary>
+      <div class="adv-grid">
+        <label class="f">Todas estas condições (AND) — uma por linha
+          <textarea id="where" placeholder="geolocCountryName eq Brazil&#10;requestMethod in POST,PUT&#10;wafScore gte 5"></textarea></label>
+        <label class="f">Qualquer uma destas (OR) — uma por linha
+          <textarea id="any" placeholder="status eq 429&#10;wafBlock eq 1"></textarea></label>
+        <div class="help">
+          Formato: <code>campo operador valor</code><br>
+          Operadores: <code>eq ne in notIn like ilike notLike gt gte lt lte range isNull</code><br>
+          Ex.: <code>requestUri like %/api/%</code> · <code>status range 400..499</code><br>
+          <label class="f" style="margin-top:6px">Campos disponíveis
+            <select id="fieldHelp"><option value="">— escolha para ver os operadores —</option></select></label>
+          <div id="fieldOps" class="mono" style="margin-top:4px"></div>
+        </div>
+      </div>
+    </details>
+  </form>
+
+  <div class="chips" id="chips" aria-live="polite"></div>
+  <div class="status" id="status" role="status"></div>
+
+  <section class="kpis" id="kpis"></section>
+
+  <section class="panel">
+    <h2>Bloqueios ao longo do tempo <small id="bucketLbl"></small>
+      <span class="right"><button type="button" class="ghost" id="chartTableBtn">Ver como tabela</button></span></h2>
+    <div class="legend" id="legend"></div>
+    <div id="chart"><div class="tooltip" id="tip"></div></div>
+    <div id="chartTable" hidden class="tbl-wrap"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Regras WAF que mais disparam <small>clique para filtrar · muitos IPs + hosts legítimos = possível falso positivo</small></h2>
+    <div id="rules"></div>
+  </section>
+
+  <div class="grid2" style="margin-top:14px">
+    <section class="panel"><h2>IPs mais bloqueados</h2><div id="rkIp"></div></section>
+    <section class="panel"><h2>Hosts (sites)</h2><div id="rkHost"></div></section>
+    <section class="panel"><h2>Cruzamento IP × Host × Regra/motivo</h2><div id="rkCross"></div></section>
+    <section class="panel"><h2>URIs</h2><div id="rkUri"></div></section>
+    <section class="panel"><h2>Edge Applications (configurationId)</h2><div id="rkCfg"></div></section>
+    <section class="panel"><h2>País / ASN</h2><div id="rkGeo"></div></section>
+    <section class="panel"><h2>User-Agents</h2><div id="rkUa"></div></section>
+    <section class="panel"><h2>Status HTTP</h2><div id="rkStatus"></div></section>
+  </div>
+
+  <section class="panel">
+    <h2>Eventos <small id="evCount"></small>
+      <span class="right">
+        <input type="search" id="search" placeholder="Buscar nos eventos…" style="width:240px">
+        <button type="button" id="csvBtn">Exportar CSV</button>
+      </span></h2>
+    <div class="tbl-wrap"><table class="ev" id="evTable"></table></div>
+    <div style="margin-top:8px"><button type="button" id="moreBtn" hidden>Mostrar mais</button></div>
+  </section>
+</main>
+
+<aside class="drawer" id="drawer" aria-label="Detalhe do evento">
+  <div class="hd"><strong id="dwTitle">Detalhe</strong><div style="flex:1"></div><button type="button" id="dwClose">Fechar ✕</button></div>
+  <div class="bd" id="dwBody"></div>
+</aside>
+
+<script>
+"use strict";
+// ---------------------------------------------------------------- estado
+const S = { meta: null, data: null, events: [], filtered: [], chips: [], hidden: new Set(), shown: 200, timer: null };
+const GROUP_VARS = ["--g1","--g2","--g3","--g4","--g5","--g6","--g7","--g8"];
+const $ = id => document.getElementById(id);
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmtN = n => Number(n).toLocaleString("pt-BR");
+const cssVar = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+function groupColor(g) {
+  const i = (S.meta?.groups || []).indexOf(g);
+  return i >= 0 && i < GROUP_VARS.length ? `var(${GROUP_VARS[i]})` : "var(--neutral)";
+}
+function parseTs(ts) {
+  if (!ts) return null;
+  let s = String(ts).trim().replace(" ", "T");
+  if (!/[zZ]|[+-]\d\d:?\d\d$/.test(s)) s += "Z";
+  const d = new Date(s); return isNaN(d) ? null : d;
+}
+const pad = n => String(n).padStart(2, "0");
+const fmtUtc = d => `${pad(d.getUTCDate())}/${pad(d.getUTCMonth()+1)} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+
+// ---------------------------------------------------------------- tema
+function setTheme(t) {
+  document.documentElement.dataset.theme = t;
+  $("themeBtn").textContent = t === "dark" ? "Tema claro" : "Tema escuro";
+  localStorage.setItem("azlogs-theme", t);
+  if (S.data) renderChart();
+}
+$("themeBtn").onclick = () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+setTheme(localStorage.getItem("azlogs-theme") || "dark");
+
+// ---------------------------------------------------------------- API
+async function api(path, body) {
+  const r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
+  const j = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
+  if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+  return j;
+}
+function setStatus(msg, err) { const el = $("status"); el.textContent = msg; el.className = "status" + (err ? " err" : ""); }
+
+async function loadMeta() {
+  S.meta = await api("/api/meta");
+  $("source").textContent = S.meta.offline ? "Modo arquivo (dados locais, sem consultar a API)" : "Real-Time Events · API GraphQL da Azion · horários em UTC";
+  if (S.meta.offline) { const o = $("period").querySelector('option[value="all"]'); o.hidden = false; $("period").value = "all"; }
+  const sel = $("fieldHelp");
+  Object.keys(S.meta.fields).sort().forEach(f => { const o = document.createElement("option"); o.value = f; o.textContent = f; sel.appendChild(o); });
+  sel.onchange = () => { $("fieldOps").textContent = sel.value ? (S.meta.fields[sel.value] || []).join(" · ") : ""; };
+}
+
+function query() {
+  const p = $("period").value, q = {
+    host: $("host").value, ip: $("ip").value, uri: $("uri").value, status: $("statusIn").value,
+    requestId: $("requestId").value, mode: $("mode").value, max: +$("max").value || 5000,
+    where: $("where").value.split("\n"), any: $("any").value.split("\n"),
+  };
+  if (p === "custom") { q.since = $("from").value; q.until = $("to").value || "now"; }
+  else if (p === "all") { q.ignoreTime = true; q.since = "3650d"; }
+  else { q.since = p; q.until = "now"; }
+  return q;
+}
+
+async function run() {
+  const btn = $("runBtn"); btn.disabled = true; setStatus("Consultando a Azion…");
+  try {
+    const d = await api("/api/events", query());
+    S.data = d; S.events = d.events; S.shown = 200;
+    const tr = d.truncated ? ` · limite de ${fmtN(d.count)} atingido: aumente “Máx. eventos” ou reduza o período` : "";
+    setStatus(`${fmtN(d.count)} eventos · ${d.since} → ${d.until} UTC · ${d.elapsed}s · atualizado ${new Date().toLocaleTimeString("pt-BR")}${tr}`);
+    applyChips();
+  } catch (e) { setStatus("Erro: " + e.message, true); }
+  finally { btn.disabled = false; }
+}
+$("filters").onsubmit = e => { e.preventDefault(); run(); };
+$("period").onchange = () => { const c = $("period").value === "custom"; $("fromWrap").hidden = !c; $("toWrap").hidden = !c; };
+$("auto").onchange = () => { clearInterval(S.timer); if ($("auto").checked) S.timer = setInterval(run, 30000); };
+
+// ---------------------------------------------------------------- filtros cruzados (no navegador)
+const CHIP_FIELDS = {
+  _grupo: "Categoria", remoteAddress: "IP", host: "Host", _regra: "Regra WAF", requestUri: "URI",
+  configurationId: "Edge App", _geo: "País/ASN", httpUserAgent: "User-Agent", status: "Status", _cross: "IP×Host×Regra",
+};
+function addChip(field, value) {
+  if (S.chips.some(c => c.field === field && c.value === value)) return;
+  S.chips.push({ field, value }); S.shown = 200; applyChips();
+}
+function chipMatch(e, c) {
+  switch (c.field) {
+    case "_regra": return (e._regras_waf || []).includes(c.value);
+    case "_geo": return geoKey(e) === c.value;
+    case "_cross": return crossKey(e) === c.value;
+    default: return String(e[c.field] ?? "-") === c.value;
+  }
+}
+const geoKey = e => `${e.geolocCountryName || "-"} · ${e.geolocAsn || "-"}`;
+const reasonKey = e => (e._regras_waf && e._regras_waf.length) ? "WAF " + e._regras_waf.join(",") : e._grupo;
+const crossKey = e => `${e.remoteAddress || "-"} → ${e.host || "-"} → ${reasonKey(e)}`;
+
+function applyChips() {
+  const s = $("search").value.trim().toLowerCase();
+  S.filtered = S.events.filter(e => S.chips.every(c => chipMatch(e, c)) && !S.hidden.has(e._grupo)
+    && (!s || JSON.stringify(e).toLowerCase().includes(s)));
+  $("chips").innerHTML = S.chips.map((c, i) =>
+    `<span class="chip">${esc(CHIP_FIELDS[c.field] || c.field)}: <strong>${esc(c.value)}</strong><button type="button" data-i="${i}" aria-label="Remover filtro">✕</button></span>`).join("")
+    + (S.chips.length > 1 ? `<button type="button" class="ghost" id="clearChips">Limpar filtros</button>` : "");
+  $("chips").querySelectorAll("button[data-i]").forEach(b => b.onclick = () => { S.chips.splice(+b.dataset.i, 1); applyChips(); });
+  const cc = $("clearChips"); if (cc) cc.onclick = () => { S.chips = []; applyChips(); };
+  renderAll();
+}
+$("search").oninput = () => { S.shown = 200; applyChips(); };
+
+// ---------------------------------------------------------------- render
+function renderAll() { renderKpis(); renderLegend(); renderChart(); renderRules(); renderRanks(); renderEvents(); }
+
+function countBy(arr, keyFn) {
+  const m = new Map();
+  for (const e of arr) { const ks = keyFn(e); for (const k of (Array.isArray(ks) ? ks : [ks])) m.set(k, (m.get(k) || 0) + 1); }
+  return [...m.entries()].sort((a, b) => b[1] - a[1]);
+}
+
+function renderKpis() {
+  const ev = S.filtered, n = ev.length || 1;
+  const by = new Map(countBy(ev, e => e._grupo));
+  const ips = new Set(ev.map(e => e.remoteAddress)).size, hosts = new Set(ev.map(e => e.host)).size;
+  const tiles = [`<div class="kpi"><div class="lbl">Eventos (filtro atual)</div><div class="val">${fmtN(ev.length)}</div>
+    <div class="pct">${fmtN(ips)} IPs · ${fmtN(hosts)} hosts</div></div>`];
+  for (const g of S.meta.groups) {
+    const k = by.get(g); if (!k) continue;
+    tiles.push(`<div class="kpi click" data-g="${esc(g)}" title="Filtrar por esta categoria"><div class="lbl"><span class="dot" style="background:${groupColor(g)}"></span>${esc(g)}</div>
+      <div class="val">${fmtN(k)}</div><div class="pct">${(100 * k / n).toFixed(1)}% do total</div></div>`);
+  }
+  $("kpis").innerHTML = tiles.join("");
+  $("kpis").querySelectorAll(".kpi.click").forEach(el => el.onclick = () => addChip("_grupo", el.dataset.g));
+}
+
+function presentGroups() { const s = new Set(S.events.map(e => e._grupo)); return S.meta.groups.filter(g => s.has(g)); }
+
+function renderLegend() {
+  const gs = presentGroups();
+  $("legend").innerHTML = gs.length < 2 ? "" : gs.map(g =>
+    `<button type="button" data-g="${esc(g)}" class="${S.hidden.has(g) ? "off" : ""}" aria-pressed="${!S.hidden.has(g)}" title="Mostrar/ocultar">
+     <span class="dot" style="background:${groupColor(g)}"></span>${esc(g)}</button>`).join("");
+  $("legend").querySelectorAll("button").forEach(b => b.onclick = () => {
+    const g = b.dataset.g; S.hidden.has(g) ? S.hidden.delete(g) : S.hidden.add(g); applyChips(); });
+}
+
+const STEPS = [60, 300, 900, 1800, 3600, 10800, 21600, 43200, 86400];
+function buckets() {
+  const ts = S.filtered.map(e => parseTs(e.ts)).filter(Boolean).map(d => d.getTime());
+  if (!ts.length) return null;
+  let lo = Math.min(...ts), hi = Math.max(...ts);
+  const qs = parseTs(S.data?.since), qe = parseTs(S.data?.until);
+  if (qs && qe && $("period").value !== "all") { lo = qs.getTime(); hi = qe.getTime(); }
+  const span = Math.max(60, (hi - lo) / 1000);
+  const step = STEPS.find(s => span / s <= 60) || 86400;
+  const start = Math.floor(lo / 1000 / step) * step * 1000, n = Math.floor((hi - start) / 1000 / step) + 1;
+  const groups = presentGroups().filter(g => !S.hidden.has(g));
+  const rows = Array.from({ length: n }, (_, i) => ({ t: new Date(start + i * step * 1000), c: Object.fromEntries(groups.map(g => [g, 0])), total: 0 }));
+  for (const e of S.filtered) {
+    const d = parseTs(e.ts); if (!d) continue;
+    const i = Math.floor((d.getTime() - start) / 1000 / step); if (i < 0 || i >= n) continue;
+    rows[i].c[e._grupo] = (rows[i].c[e._grupo] || 0) + 1; rows[i].total++;
+  }
+  return { rows, groups, step };
+}
+function stepLabel(s) { return s < 3600 ? `${s / 60} min` : s < 86400 ? `${s / 3600} h` : "1 dia"; }
+
+function renderChart() {
+  const box = $("chart"), tip = $("tip");
+  box.querySelector("svg")?.remove(); box.querySelector(".empty")?.remove();
+  const b = buckets();
+  if (!b) { box.insertAdjacentHTML("beforeend", `<div class="empty">Sem eventos para o filtro atual.</div>`); $("chartTable").innerHTML = ""; return; }
+  $("bucketLbl").textContent = `· barras de ${stepLabel(b.step)} (UTC)`;
+  const W = Math.max(320, box.clientWidth), H = 240, m = { l: 44, r: 8, t: 8, b: 26 };
+  const iw = W - m.l - m.r, ih = H - m.t - m.b;
+  const max = Math.max(1, ...b.rows.map(r => r.total));
+  const tstep = niceStep(max / 4), nice = Math.ceil(max / tstep) * tstep;
+  const ticks = Array.from({ length: Math.round(nice / tstep) + 1 }, (_, i) => i * tstep);
+  const bw = iw / b.rows.length, gap = Math.min(2, bw * 0.2), w = Math.max(1, bw - gap);
+  const y = v => m.t + ih - (v / nice) * ih;
+  let svg = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="Bloqueios por intervalo de tempo, empilhados por categoria">`;
+  for (const t of ticks) svg += `<line x1="${m.l}" x2="${W - m.r}" y1="${y(t)}" y2="${y(t)}" stroke="var(--grid)"/><text x="${m.l - 6}" y="${y(t) + 4}" text-anchor="end" font-size="10" fill="var(--text-secondary)">${fmtN(Math.round(t))}</text>`;
+  const every = Math.ceil(b.rows.length / Math.max(2, Math.floor(iw / 90)));
+  b.rows.forEach((r, i) => {
+    const x = m.l + i * bw + gap / 2;
+    let acc = 0;
+    const segs = b.groups.filter(g => r.c[g]);
+    segs.forEach((g, si) => {
+      const v = r.c[g], y0 = y(acc), y1 = y(acc + v); acc += v;
+      const top = si === segs.length - 1, h = Math.max(0, y0 - y1 - (top ? 0 : 2));
+      const rad = top ? Math.min(4, w / 2, h) : 0;
+      svg += top && rad > 0
+        ? `<path d="M${x},${y0}V${y1 + rad}Q${x},${y1} ${x + rad},${y1}H${x + w - rad}Q${x + w},${y1} ${x + w},${y1 + rad}V${y0}Z" fill="${groupColor(g)}"/>`
+        : `<rect x="${x}" y="${y0 - h}" width="${w}" height="${h}" fill="${groupColor(g)}"/>`;
+    });
+    if (i % every === 0 && x + w / 2 < W - m.r - 28) svg += `<text x="${x + w / 2}" y="${H - 8}" text-anchor="middle" font-size="10" fill="var(--text-secondary)">${fmtUtc(r.t)}</text>`;
+    svg += `<rect class="hit" data-i="${i}" x="${m.l + i * bw}" y="${m.t}" width="${bw}" height="${ih}" fill="transparent"/>`;
+  });
+  svg += `<line x1="${m.l}" x2="${W - m.r}" y1="${y(0)}" y2="${y(0)}" stroke="var(--neutral)"/></svg>`;
+  box.insertAdjacentHTML("afterbegin", svg);
+  box.querySelectorAll("rect.hit").forEach(h => {
+    h.onmousemove = ev => {
+      const r = b.rows[+h.dataset.i];
+      tip.innerHTML = `<div class="t">${fmtUtc(r.t)} UTC · ${stepLabel(b.step)}</div>` +
+        b.groups.filter(g => r.c[g]).map(g => `<div class="row"><span><span class="dot" style="background:${groupColor(g)}"></span>${esc(g)}</span><strong>${fmtN(r.c[g])}</strong></div>`).join("") +
+        `<div class="row" style="margin-top:4px;border-top:1px solid var(--border);padding-top:4px"><span>Total</span><strong>${fmtN(r.total)}</strong></div>`;
+      tip.style.display = "block";
+      const bx = box.getBoundingClientRect(); let lx = ev.clientX - bx.left + 14;
+      if (lx + tip.offsetWidth > bx.width) lx = ev.clientX - bx.left - tip.offsetWidth - 14;
+      tip.style.left = lx + "px"; tip.style.top = Math.max(0, ev.clientY - bx.top - 20) + "px";
+      h.setAttribute("fill", "rgba(127,127,127,.08)");
+    };
+    h.onmouseleave = () => { tip.style.display = "none"; h.setAttribute("fill", "transparent"); };
+  });
+  $("chartTable").innerHTML = `<table class="ev"><thead><tr><th>Início (UTC)</th>${b.groups.map(g => `<th>${esc(g)}</th>`).join("")}<th>Total</th></tr></thead><tbody>` +
+    b.rows.filter(r => r.total).map(r => `<tr><td>${esc(r.t.toISOString().slice(0, 16).replace("T", " "))}</td>${b.groups.map(g => `<td>${fmtN(r.c[g] || 0)}</td>`).join("")}<td>${fmtN(r.total)}</td></tr>`).join("") + `</tbody></table>`;
+}
+function niceStep(v) { if (v <= 1) return 1; const p = Math.pow(10, Math.floor(Math.log10(v))); for (const k of [1, 2, 5, 10]) if (k * p >= v) return k * p; return 10 * p; }
+$("chartTableBtn").onclick = () => { const t = $("chartTable"); t.hidden = !t.hidden; $("chartTableBtn").textContent = t.hidden ? "Ver como tabela" : "Ocultar tabela"; };
+window.addEventListener("resize", () => { if (S.data) renderChart(); });
+
+function rankTable(el, rows, field, cols = [], limit = 12) {
+  if (!rows.length) { el.innerHTML = `<div class="empty">Sem dados.</div>`; return; }
+  const max = rows[0][1];
+  el.innerHTML = `<table class="rank"><tbody>` + rows.slice(0, limit).map(([k, n], i) =>
+    `<tr class="click" data-i="${i}" title="Clique para filtrar"><td class="lbl mono" title="${esc(k)}">${esc(k)}</td>${cols.map(c => `<td class="n">${c(k)}</td>`).join("")}
+     <td class="barcell"><div class="bar" style="width:${(100 * n / max).toFixed(1)}%"></div></td><td class="n">${fmtN(n)}</td></tr>`).join("") + `</tbody></table>`;
+  el.querySelectorAll("tr.click").forEach(tr => tr.onclick = () => addChip(field, rows[+tr.dataset.i][0]));
+}
+
+function renderRules() {
+  const ev = S.filtered, el = $("rules");
+  const stats = new Map();
+  for (const e of ev) for (const r of (e._regras_waf || [])) {
+    let s = stats.get(r); if (!s) stats.set(r, s = { n: 0, ips: new Set(), hosts: new Set(), uris: new Map(), blocked: 0, sample: e, det: null, fam: new Set() });
+    s.n++; s.ips.add(e.remoteAddress); s.hosts.add(e.host);
+    s.uris.set(e.requestUri, (s.uris.get(e.requestUri) || 0) + 1);
+    if (e._grupo === "WAF bloqueou") s.blocked++;
+    if (e.wafAttackFamily) s.fam.add(e.wafAttackFamily);
+    if (!s.det) s.det = (e._waf_detalhe || []).find(d => d.startsWith(r)) || null;
+  }
+  const rows = [...stats.entries()].sort((a, b) => b[1].n - a[1].n);
+  if (!rows.length) { el.innerHTML = `<div class="empty">Nenhuma regra WAF nos eventos filtrados.</div>`; return; }
+  const max = rows[0][1].n;
+  el.innerHTML = `<div class="tbl-wrap" style="max-height:420px"><table class="rank"><thead><tr><th>Regra</th><th>Família</th><th>Exemplo de match (regra, zona, valor)</th><th>Hosts</th><th>IPs únicos</th><th>URI mais comum</th><th>Bloqueou</th><th></th><th>Eventos</th><th>Exemplo</th></tr></thead><tbody>` +
+    rows.slice(0, 30).map(([r, s], i) => {
+      const topUri = [...s.uris.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || "-";
+      return `<tr class="click" data-i="${i}" title="Clique para filtrar por esta regra"><td class="mono"><strong>${esc(r)}</strong></td><td>${esc([...s.fam].join(", ") || "-")}</td>
+      <td class="lbl mono" title="${esc(s.det || "")}">${esc(s.det || "-")}</td><td class="lbl" title="${esc([...s.hosts].join(", "))}">${esc([...s.hosts].slice(0, 3).join(", "))}${s.hosts.size > 3 ? ` +${s.hosts.size - 3}` : ""}</td>
+      <td class="n">${fmtN(s.ips.size)}</td><td class="lbl mono" title="${esc(topUri)}">${esc(topUri)}</td><td class="n">${fmtN(s.blocked)}</td>
+      <td class="barcell"><div class="bar" style="width:${(100 * s.n / max).toFixed(1)}%"></div></td><td class="n">${fmtN(s.n)}</td>
+      <td><a class="rid mono" data-rid="${esc(s.sample.requestId || "")}">ver</a></td></tr>`;
+    }).join("") + `</tbody></table></div>`;
+  el.querySelectorAll("tr.click").forEach(tr => tr.onclick = ev => { if (ev.target.closest("a.rid")) return; addChip("_regra", rows[+tr.dataset.i][0]); });
+  bindRids(el);
+}
+
+function renderRanks() {
+  const ev = S.filtered;
+  const ipInfo = new Map(); for (const e of ev) if (!ipInfo.has(e.remoteAddress)) ipInfo.set(e.remoteAddress, e.geolocCountryName || "");
+  rankTable($("rkIp"), countBy(ev, e => e.remoteAddress || "-"), "remoteAddress", [k => esc(ipInfo.get(k) || "")]);
+  rankTable($("rkHost"), countBy(ev, e => e.host || "-"), "host");
+  rankTable($("rkCross"), countBy(ev, crossKey), "_cross", [], 15);
+  rankTable($("rkUri"), countBy(ev, e => e.requestUri || "-"), "requestUri");
+  rankTable($("rkCfg"), countBy(ev, e => e.configurationId || "-"), "configurationId");
+  rankTable($("rkGeo"), countBy(ev, geoKey), "_geo");
+  rankTable($("rkUa"), countBy(ev, e => e.httpUserAgent || "-"), "httpUserAgent");
+  rankTable($("rkStatus"), countBy(ev, e => String(e.status ?? "-")), "status");
+}
+
+const EV_COLS = [["ts", "Data/hora (UTC)"], ["remoteAddress", "IP"], ["host", "Host"], ["requestMethod", "Método"], ["requestUri", "URI"],
+  ["status", "Status"], ["_grupo", "Categoria"], ["_motivo", "Motivo / regra"], ["geolocCountryName", "País"], ["requestId", "Request ID"]];
+function renderEvents() {
+  const ev = S.filtered, rows = ev.slice(0, S.shown);
+  $("evCount").textContent = `· ${fmtN(ev.length)} no filtro${ev.length > rows.length ? `, mostrando ${fmtN(rows.length)}` : ""} · clique no Request ID para o detalhe`;
+  $("evTable").innerHTML = `<thead><tr>${EV_COLS.map(c => `<th>${c[1]}</th>`).join("")}</tr></thead><tbody>` + rows.map(e => `<tr>${EV_COLS.map(([k]) => {
+    if (k === "_grupo") return `<td><span class="grp"><span class="dot" style="background:${groupColor(e._grupo)}"></span>${esc(e._grupo)}</span></td>`;
+    if (k === "requestId") return `<td><a class="rid mono" data-rid="${esc(e.requestId || "")}">${esc(e.requestId || "-")}</a></td>`;
+    return `<td class="${k === "ts" || k === "remoteAddress" ? "mono" : ""}" title="${esc(e[k])}">${esc(e[k] ?? "-")}</td>`;
+  }).join("")}</tr>`).join("") + `</tbody>`;
+  $("moreBtn").hidden = ev.length <= rows.length;
+  bindRids($("evTable"));
+}
+$("moreBtn").onclick = () => { S.shown += 500; renderEvents(); };
+
+$("csvBtn").onclick = () => {
+  const cols = ["ts", "_grupo", "_categoria", "_motivo", "remoteAddress", "host", "configurationId", "requestMethod", "requestUri", "status",
+    "upstreamStatus", "wafBlock", "wafLearning", "wafScore", "wafAttackFamily", "wafMatch", "geolocCountryName", "geolocAsn", "httpUserAgent", "requestId"];
+  const q = v => { let s = Array.isArray(v) ? v.join(",") : String(v ?? ""); if (/^[=+\-@]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
+  const csv = [cols.join(";")].concat(S.filtered.map(e => cols.map(c => q(e[c])).join(";"))).join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }));
+  a.download = `azion-bloqueios-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.csv`; a.click();
+};
+
+// ---------------------------------------------------------------- detalhe / rastreamento
+function bindRids(root) { root.querySelectorAll("a.rid").forEach(a => a.onclick = ev => { ev.stopPropagation(); openDetail(a.dataset.rid); }); }
+function kv(e) {
+  return `<div class="kv">` + Object.keys(e).filter(k => !k.startsWith("_") && e[k] !== "" && e[k] != null).sort()
+    .map(k => `<div class="mono">${esc(k)}</div><div class="mono">${esc(e[k])}</div>`).join("") + `</div>`;
+}
+async function openDetail(rid) {
+  if (!rid) return;
+  const local = S.events.find(e => e.requestId === rid);
+  const dw = $("drawer"), body = $("dwBody");
+  $("dwTitle").textContent = `Request ${rid}`;
+  dw.classList.add("open");
+  const head = e => !e ? "" : `<div class="verdict" style="border-left-color:${groupColor(e._grupo)}"><strong>${esc(e._grupo)}</strong> — ${esc(e._categoria)}<br>${esc(e._motivo)}</div>
+    ${(e._waf_detalhe || []).length ? `<div class="ds-title">WAF match (regra, zona, valor)</div>` + e._waf_detalhe.map(d => `<div class="mono">${esc(d)}</div>`).join("") : ""}
+    <div class="actions">
+      <button type="button" data-f="remoteAddress" data-v="${esc(e.remoteAddress)}">Filtrar IP ${esc(e.remoteAddress)}</button>
+      <button type="button" data-f="host" data-v="${esc(e.host)}">Filtrar host</button>
+      <button type="button" data-f="requestUri" data-v="${esc(e.requestUri)}">Filtrar URI</button>
+      ${(e._regras_waf || []).map(r => `<button type="button" data-f="_regra" data-v="${esc(r)}">Filtrar regra ${esc(r)}</button>`).join("")}
+      <button type="button" data-trace-ip="${esc(e.remoteAddress)}">Rastrear tudo deste IP (24 h)</button>
+    </div>`;
+  body.innerHTML = head(local) + (local ? `<div class="ds-title">Evento HTTP</div>` + kv(local) : "") + `<div id="traceOut" class="status">Buscando o Request ID em todos os datasets…</div>`;
+  bindDrawerActions();
+  try {
+    const t = await api("/api/trace", { requestId: rid, since: S.meta.offline ? "3650d" : "7d" });
+    let html = "";
+    for (const [ds, rows] of Object.entries(t.results)) {
+      if (ds === "httpEvents" && local && rows.length === 1) continue;
+      html += `<div class="ds-title">${esc(ds)} (${rows.length})</div>` + rows.map(r => (r._grupo && !local ? head(r) : "") + kv(r)).join("<hr style='border:0;border-top:1px solid var(--border)'>");
+    }
+    const errs = Object.entries(t.errors || {}).map(([d, m]) => `${esc(d)}: ${esc(m)}`).join("<br>");
+    $("traceOut").outerHTML = (html || `<div class="status">Nenhum evento adicional em outros datasets.</div>`) + (errs ? `<div class="status err">${errs}</div>` : "");
+    bindDrawerActions();
+  } catch (e) { $("traceOut").textContent = "Erro no rastreamento: " + e.message; $("traceOut").className = "status err"; }
+}
+function bindDrawerActions() {
+  $("dwBody").querySelectorAll("button[data-f]").forEach(b => b.onclick = () => { addChip(b.dataset.f, b.dataset.v); closeDrawer(); });
+  $("dwBody").querySelectorAll("button[data-trace-ip]").forEach(b => b.onclick = () => traceIp(b.dataset.traceIp));
+}
+async function traceIp(ip) {
+  const body = $("dwBody");
+  $("dwTitle").textContent = `IP ${ip}`;
+  body.innerHTML = `<div class="status">Buscando tudo do IP ${esc(ip)} nas últimas 24 h (inclusive requisições não bloqueadas)…</div>`;
+  try {
+    const t = await api("/api/trace", { ip, since: S.meta.offline ? "3650d" : "24h" });
+    const http = (t.results.httpEvents || []);
+    const by = countBy(http, e => e._grupo).map(([g, n]) => `<span class="grp" style="margin-right:12px"><span class="dot" style="background:${groupColor(g)}"></span>${esc(g)}: <strong>${fmtN(n)}</strong></span>`).join("");
+    body.innerHTML = `<div class="verdict">${fmtN(http.length)} requisições HTTP deste IP<br>${by}</div>
+      <div class="actions"><button type="button" data-f="remoteAddress" data-v="${esc(ip)}">Filtrar o dashboard por este IP</button></div>
+      <table class="ev"><thead><tr><th>UTC</th><th>Host</th><th>URI</th><th>Status</th><th>Categoria</th><th>Request ID</th></tr></thead><tbody>` +
+      http.slice(0, 300).map(e => `<tr><td class="mono">${esc(e.ts)}</td><td>${esc(e.host)}</td><td title="${esc(e.requestUri)}">${esc(e.requestUri)}</td><td>${esc(e.status)}</td>
+        <td><span class="grp"><span class="dot" style="background:${groupColor(e._grupo)}"></span>${esc(e._grupo)}</span></td><td><a class="rid mono" data-rid="${esc(e.requestId)}">${esc(e.requestId)}</a></td></tr>`).join("") + `</tbody></table>` +
+      Object.entries(t.results).filter(([d]) => d !== "httpEvents").map(([d, rows]) => `<div class="ds-title">${esc(d)} (${rows.length})</div>`).join("");
+    bindDrawerActions(); bindRids(body);
+  } catch (e) { body.innerHTML = `<div class="status err">Erro: ${esc(e.message)}</div>`; }
+}
+function closeDrawer() { $("drawer").classList.remove("open"); }
+$("dwClose").onclick = closeDrawer;
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(); });
+
+// ---------------------------------------------------------------- início
+loadMeta().then(run).catch(e => setStatus("Erro ao iniciar: " + e.message, true));
+</script>
+</body>
+</html>
