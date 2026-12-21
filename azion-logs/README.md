@@ -24,9 +24,11 @@ Os horários são em **UTC**. `-s/--since` aceita `15m`, `2h`, `7d` ou uma data 
 
 ## 1. Descobrir campos e operadores (lidos da própria API)
 
+O nome do dataset de requisições HTTP muda conforme a versão da plataforma: `httpEvents` em contas antigas, `workloadEvents` nas novas. A ferramenta detecta qual existe na sua conta. Para forçar um, use `export AZION_HTTP_DATASET=nome`.
+
 ```bash
 python3 azion_logs.py schema               # todos os datasets
-python3 azion_logs.py schema httpEvents    # cada campo + operadores aceitos
+python3 azion_logs.py schema http          # dataset HTTP da conta (detectado sozinho)
 python3 azion_logs.py schema --json > schema.json
 ```
 

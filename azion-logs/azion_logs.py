@@ -53,6 +53,8 @@ OP_ALIASES = {
     "not_in": "NotIn", "notin": "NotIn", "not_like": "NotLike",
 }
 
+HTTP_DATASET_CANDIDATES = ["httpEvents", "workloadEvents"]
+
 # Campos confirmados no console (usados se a introspection estiver desligada).
 FALLBACK_HTTP_FIELDS = [
     "ts", "configurationId", "host", "requestUri", "requestMethod", "status",
@@ -276,6 +278,27 @@ class Schema:
 
     def to_dict(self):
         return self.raw
+
+    @property
+    def http_dataset(self) -> str:
+        """Nome do dataset de requisições HTTP nesta conta (mudou entre versões da plataforma)."""
+        forced = os.environ.get("AZION_HTTP_DATASET")
+        if forced:
+            return forced
+        if not self.available:
+            return "httpEvents"
+        for name in HTTP_DATASET_CANDIDATES:
+            if name in self.datasets:
+                return name
+        want = {"host", "requestUri", "status", "remoteAddress", "requestId", "requestMethod"}
+        best = max(self.datasets, key=lambda d: len(want & set(self.datasets[d]["columns"])))
+        return best
+
+    def resolve_dataset(self, name: str | None) -> str:
+        """None/'http'/'httpEvents' -> dataset HTTP real da conta."""
+        if not name or name.lower() in ("http", "httpevents") and name not in self.datasets:
+            return self.http_dataset
+        return name
 
 
 def load_schema(client: Client | None, refresh=False, disabled=False) -> Schema:
@@ -817,9 +840,12 @@ def cmd_schema(args):
         for ds in sorted(schema.datasets):
             d = schema.datasets[ds]
             print(f"  {ds:32s} {len(d['columns']):3d} campos")
-        print("\nDetalhe: azion_logs.py schema <dataset>")
+        print(f"\nDataset de requisições HTTP detectado: {schema.http_dataset}")
+        print("Detalhe: azion_logs.py schema <dataset>")
         return
-    ds = args.dataset
+    ds = schema.resolve_dataset(args.dataset)
+    if ds != args.dataset:
+        log(f"(dataset HTTP desta conta: {ds})")
     if ds not in schema.datasets:
         raise SystemExit(f"Dataset {ds!r} não existe. Opções: {', '.join(sorted(schema.datasets))}")
     d = schema.datasets[ds]
@@ -839,6 +865,7 @@ def cmd_query(args):
     client = get_client(args)
     schema = load_schema(client, refresh=args.refresh_schema, disabled=args.no_introspection)
     begin, end = time_window(args)
+    args.dataset = schema.resolve_dataset(args.dataset)
     filters = build_filter(schema, args.dataset, begin, end, args.where or [], args.any or [])
     cols = resolve_columns(schema, args.dataset, args.fields.split(",") if args.fields else None)
     rows = fetch(client, schema, args.dataset, filters, cols, args.max, args.page_size)
@@ -885,9 +912,9 @@ def cmd_trace(args):
                 need = {f for f, _ in conds}
                 datasets = [ds for ds in sorted(schema.datasets)
                             if need <= set(k for k in schema.filter_ops(ds))]
-                datasets.sort(key=lambda d: d != "httpEvents")
+                datasets.sort(key=lambda d: d != schema.http_dataset)
             else:
-                datasets = ["httpEvents"]
+                datasets = [schema.http_dataset]
         results = {}
         for ds in datasets:
             try:
@@ -908,7 +935,7 @@ def cmd_trace(args):
     out = open(args.output, "w", encoding="utf-8") if args.output else sys.stdout
     total = sum(len(v) for v in results.values())
     print(f"Rastreamento: {', '.join(c for _, c in conds) or '(arquivo)'} — {total} eventos\n", file=out)
-    http = results.get("httpEvents") or results.get("arquivo") or []
+    http = next((v for k, v in results.items() if v and "status" in v[0]), [])
     if http:
         cnt = collections.Counter(classify(r)[0] for r in http)
         print("Resumo HTTP:", ", ".join(f"{k}={v}" for k, v in cnt.most_common()), file=out)
@@ -939,7 +966,7 @@ def cmd_trace(args):
                 if "status" in r:
                     cat, why = classify(r)
                     r = dict(r, _categoria=cat, _motivo=why)
-            cols = TABLE_COLUMNS + ["_categoria"] if ds in ("httpEvents", "arquivo") else list(rows[0])[:9]
+            cols = TABLE_COLUMNS + ["_categoria"] if rows and "status" in rows[0] else list(rows[0])[:9]
             print_table([dict(r, _categoria=classify(r)[0]) if "status" in r else r for r in rows], cols, args.width, out)
         print(file=out)
     if args.output:
@@ -964,7 +991,7 @@ def match_local(v, op, val) -> bool:
 def fetch_http(client: Client, schema: Schema, begin, end, where: list[str], blocks_only=True,
                include_5xx=True, max_rows=20000, page_size=1000, any_extra: list[str] | None = None) -> list[dict]:
     """Busca eventos HTTP. Com blocks_only, traz só bloqueios/erros (403, 429, WAF, 5xx...)."""
-    ds = "httpEvents"
+    ds = schema.http_dataset
     cols = resolve_columns(schema, ds, ANALYSIS_FIELDS if schema.available else FALLBACK_HTTP_FIELDS, quiet=True)
     any_of = list(any_extra or [])
     if blocks_only and not any_of:
@@ -1022,11 +1049,11 @@ def cmd_blocks(args):
 def cmd_tail(args):
     client = get_client(args)
     schema = load_schema(client, refresh=args.refresh_schema, disabled=args.no_introspection)
-    ds = args.dataset
-    cols = resolve_columns(schema, ds, ANALYSIS_FIELDS if ds == "httpEvents" and schema.available else
+    ds = schema.resolve_dataset(args.dataset)
+    cols = resolve_columns(schema, ds, ANALYSIS_FIELDS if ds == schema.http_dataset and schema.available else
                            (args.fields.split(",") if args.fields else None), quiet=True)
     any_of = list(args.any or [])
-    if args.blocks_only and ds == "httpEvents":
+    if args.blocks_only and ds == schema.http_dataset:
         any_of.append("status in " + ",".join(str(s) for s in BLOCK_STATUS if s < 500))
         if schema.available and "Eq" in schema.filter_ops(ds).get("wafBlock", {}):
             any_of.append("wafBlock eq 1")
@@ -1114,10 +1141,11 @@ class DashboardState:
     def meta(self) -> dict:
         out = {"offline": self.input_rows is not None, "groups": list(dict.fromkeys([g for _, g in CATEGORY_GROUPS] + ["Sem bloqueio"])),
                "datasets": sorted(self.schema.datasets) if self.schema.available else ["httpEvents"],
-               "fields": {}, "operators": OPERATORS}
-        if self.schema.available and "httpEvents" in self.schema.datasets:
+               "httpDataset": self.schema.http_dataset, "fields": {}, "operators": OPERATORS}
+        ds = self.schema.http_dataset
+        if self.schema.available and ds in self.schema.datasets:
             out["fields"] = {f: sorted(o for o in ops if o != "(raw)")
-                             for f, ops in self.schema.filter_ops("httpEvents").items() if f != "__logic__"}
+                             for f, ops in self.schema.filter_ops(ds).items() if f != "__logic__"}
         else:
             out["fields"] = {f: ["Eq", "Ne", "In", "Like"] for f in FALLBACK_HTTP_FIELDS}
         return out
@@ -1178,13 +1206,13 @@ class DashboardState:
         if self.input_rows is not None:
             rows = [r for r in self.input_rows if (not rid or r.get("requestId") == rid)
                     and (not ip or r.get("remoteAddress") == ip)]
-            return {"results": {"httpEvents": [enrich(r) for r in rows[:500]]}}
+            return {"results": {self.schema.http_dataset: [enrich(r) for r in rows[:500]]}}
         end = parse_time(q.get("until") or "now", utcnow())
         begin = parse_time(q.get("since") or "24h", end - dt.timedelta(hours=24))
         need = {f for f, _ in conds}
         datasets = [ds for ds in sorted(self.schema.datasets) if need <= set(self.schema.filter_ops(ds))] \
-            if self.schema.available else ["httpEvents"]
-        datasets.sort(key=lambda d: d != "httpEvents")
+            if self.schema.available else [self.schema.http_dataset]
+        datasets.sort(key=lambda d: d != self.schema.http_dataset)
         results, errors = {}, {}
         for ds in datasets:
             try:
@@ -1299,7 +1327,7 @@ def main(argv=None):
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Exemplos:
   azion_logs.py schema                       # lista datasets
-  azion_logs.py schema httpEvents            # campos + operadores de filtro
+  azion_logs.py schema http                  # campos + operadores do dataset HTTP
   azion_logs.py query -s 30m -w "status eq 403" -w "host like %api%"
   azion_logs.py query -s 2h --any "status eq 429" --any "wafBlock eq 1" -f csv -o bloqueios.csv
   azion_logs.py trace --request-id 246476cb25a7199c314...
@@ -1332,7 +1360,7 @@ in: "status in 403,429".  range: "status range 400..499".""")
     sp.set_defaults(func=cmd_schema)
 
     sp = sub.add_parser("query", help="Consulta genérica com filtros")
-    sp.add_argument("-d", "--dataset", default="httpEvents")
+    sp.add_argument("-d", "--dataset", default=None, help="Dataset (padrão: o de requisições HTTP da conta)")
     sp.add_argument("-w", "--where", action="append", help="Condição AND: 'campo operador valor' (repetível)")
     sp.add_argument("--any", action="append", help="Condição OR: casa qualquer uma (repetível)")
     sp.add_argument("--fields", help="Campos separados por vírgula (padrão: todos)")
@@ -1371,7 +1399,7 @@ in: "status in 403,429".  range: "status range 400..499".""")
     sp.set_defaults(func=cmd_blocks, max=20000)
 
     sp = sub.add_parser("tail", help="Acompanha eventos novos em tempo real")
-    sp.add_argument("-d", "--dataset", default="httpEvents")
+    sp.add_argument("-d", "--dataset", default=None, help="Dataset (padrão: o de requisições HTTP da conta)")
     sp.add_argument("-w", "--where", action="append")
     sp.add_argument("--any", action="append")
     sp.add_argument("--fields")

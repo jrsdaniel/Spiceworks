@@ -258,7 +258,7 @@ function setStatus(msg, err) { const el = $("status"); el.textContent = msg; el.
 
 async function loadMeta() {
   S.meta = await api("/api/meta");
-  $("source").textContent = S.meta.offline ? "Modo arquivo (dados locais, sem consultar a API)" : "Real-Time Events · API GraphQL da Azion · horários em UTC";
+  $("source").textContent = S.meta.offline ? "Modo arquivo (dados locais, sem consultar a API)" : `Real-Time Events · dataset ${S.meta.httpDataset} · horários em UTC`;
   if (S.meta.offline) { const o = $("period").querySelector('option[value="all"]'); o.hidden = false; $("period").value = "all"; }
   const sel = $("fieldHelp");
   Object.keys(S.meta.fields).sort().forEach(f => { const o = document.createElement("option"); o.value = f; o.textContent = f; sel.appendChild(o); });
@@ -537,7 +537,7 @@ async function openDetail(rid) {
     const t = await api("/api/trace", { requestId: rid, since: S.meta.offline ? "3650d" : "7d" });
     let html = "";
     for (const [ds, rows] of Object.entries(t.results)) {
-      if (ds === "httpEvents" && local && rows.length === 1) continue;
+      if (ds === S.meta.httpDataset && local && rows.length === 1) continue;
       html += `<div class="ds-title">${esc(ds)} (${rows.length})</div>` + rows.map(r => (r._grupo && !local ? head(r) : "") + kv(r)).join("<hr style='border:0;border-top:1px solid var(--border)'>");
     }
     const errs = Object.entries(t.errors || {}).map(([d, m]) => `${esc(d)}: ${esc(m)}`).join("<br>");
@@ -555,14 +555,14 @@ async function traceIp(ip) {
   body.innerHTML = `<div class="status">Buscando tudo do IP ${esc(ip)} nas últimas 24 h (inclusive requisições não bloqueadas)…</div>`;
   try {
     const t = await api("/api/trace", { ip, since: S.meta.offline ? "3650d" : "24h" });
-    const http = (t.results.httpEvents || []);
+    const http = (t.results[S.meta.httpDataset] || []);
     const by = countBy(http, e => e._grupo).map(([g, n]) => `<span class="grp" style="margin-right:12px"><span class="dot" style="background:${groupColor(g)}"></span>${esc(g)}: <strong>${fmtN(n)}</strong></span>`).join("");
     body.innerHTML = `<div class="verdict">${fmtN(http.length)} requisições HTTP deste IP<br>${by}</div>
       <div class="actions"><button type="button" data-f="remoteAddress" data-v="${esc(ip)}">Filtrar o dashboard por este IP</button></div>
       <table class="ev"><thead><tr><th>UTC</th><th>Host</th><th>URI</th><th>Status</th><th>Categoria</th><th>Request ID</th></tr></thead><tbody>` +
       http.slice(0, 300).map(e => `<tr><td class="mono">${esc(e.ts)}</td><td>${esc(e.host)}</td><td title="${esc(e.requestUri)}">${esc(e.requestUri)}</td><td>${esc(e.status)}</td>
         <td><span class="grp"><span class="dot" style="background:${groupColor(e._grupo)}"></span>${esc(e._grupo)}</span></td><td><a class="rid mono" data-rid="${esc(e.requestId)}">${esc(e.requestId)}</a></td></tr>`).join("") + `</tbody></table>` +
-      Object.entries(t.results).filter(([d]) => d !== "httpEvents").map(([d, rows]) => `<div class="ds-title">${esc(d)} (${rows.length})</div>`).join("");
+      Object.entries(t.results).filter(([d]) => d !== S.meta.httpDataset).map(([d, rows]) => `<div class="ds-title">${esc(d)} (${rows.length})</div>`).join("");
     bindDrawerActions(); bindRids(body);
   } catch (e) { body.innerHTML = `<div class="status err">Erro: ${esc(e.message)}</div>`; }
 }
