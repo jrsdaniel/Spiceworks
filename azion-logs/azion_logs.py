@@ -1457,7 +1457,14 @@ def cmd_dashboard(args):
     if not os.path.exists(html_path):
         raise SystemExit(f"Arquivo {html_path} não encontrado (deixe dashboard.html na mesma pasta do script).")
     state = DashboardState(args)
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(state, html_path, args.port))
+    try:
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(state, html_path, args.port))
+    except OSError as e:
+        if e.errno in (98, 48, 10048):  # endereço em uso (Linux, macOS, Windows)
+            raise SystemExit(f"A porta {args.port} já está em uso (provavelmente outro dashboard aberto).\n"
+                             f"Feche o outro (Ctrl+C no terminal dele, ou: pkill -f 'azion_logs.py dashboard')\n"
+                             f"ou use outra porta: azion_logs.py dashboard --port {args.port + 1}")
+        raise
     url = f"http://127.0.0.1:{args.port}/"
     log(f"Dashboard em {url}  (Ctrl+C para encerrar)" + ("  [modo arquivo]" if args.input else ""))
     if not args.no_browser:
