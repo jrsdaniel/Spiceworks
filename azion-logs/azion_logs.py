@@ -193,6 +193,7 @@ class Client:
         self.urls = [url] if url else list(DEFAULT_URLS)
         self.timeout = timeout
         self.verbose = verbose
+        self.last_headers = {}
 
     @property
     def mime(self) -> str:
@@ -213,6 +214,7 @@ class Client:
                 })
                 try:
                     with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                        self.last_headers = {k.lower(): v for k, v in r.headers.items()}
                         payload = json.loads(r.read().decode() or "{}")
                     self.urls = [url]  # fixa a URL que funcionou
                     if payload.get("errors"):
@@ -1069,6 +1071,9 @@ def cmd_doctor(args):
         sch = Schema(raw)
         cands = list(dict.fromkeys(HTTP_DATASET_CANDIDATES + [sch.http_dataset]))
         print(f"   {url}  (Accept: {client.mime})")
+        acct = {k: v for k, v in client.last_headers.items() if k.startswith("x-account") or k in ("x-api-version",)}
+        if acct:
+            print("     conta vista pela API para este token: " + ", ".join(f"{k}={v}" for k, v in acct.items()))
         for ds in cands:
             rb, re_ = range_names(sch, ds, "ts") if ds in sch.datasets else ("begin", "end")
             for label, b, e in windows:
