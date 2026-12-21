@@ -73,15 +73,14 @@ FALLBACK_HTTP_FIELDS = [
 ]
 
 # Campos usados nos relatórios (só os que existirem no schema são pedidos).
-ANALYSIS_FIELDS = [
-    "ts", "requestId", "host", "configurationId", "remoteAddress", "remotePort",
-    "requestMethod", "scheme", "requestUri", "status", "upstreamStatus",
-    "upstreamCacheStatus", "upstreamAddr", "proxyStatus", "requestTime",
-    "upstreamResponseTime", "httpUserAgent", "httpReferer", "geolocCountryName",
-    "geolocRegionName", "geolocAsn", "serverAddr", "sslProtocol",
-    "wafBlock", "wafLearning", "wafMatch", "wafScore", "wafAttackFamily",
-    "wafAttackAction", "wafEvheaders", "wafTotalBlocked", "wafTotalProcessed",
-    "debugLog", "stacktrace", "firewallFail", "originalStatus", "sslServerName", "solutionId",
+ANALYSIS_FIELDS = [  # em ordem de importância (a API limita a quantidade de campos por consulta)
+    "ts", "requestId", "host", "remoteAddress", "status", "requestMethod", "requestUri",
+    "wafBlock", "wafMatch", "wafLearning", "wafAttackFamily", "wafAttackAction", "wafScore",
+    "wafTotalBlocked", "configurationId", "upstreamStatus", "originalStatus", "firewallFail",
+    "geolocCountryName", "geolocAsn", "httpUserAgent", "upstreamAddr", "proxyStatus",
+    "requestTime", "upstreamCacheStatus", "scheme", "sslServerName", "httpReferer",
+    "geolocRegionName", "remotePort", "upstreamResponseTime", "serverAddr", "sslProtocol",
+    "wafEvheaders", "wafTotalProcessed", "solutionId", "debugLog", "stacktrace",
 ]
 BOT_FIELDS = ["ts", "requestId", "host", "remoteAddr", "remoteAddress", "requestMethod", "requestUri", "action",
               "botCategory", "botMode", "classified", "score", "matchedRules", "botCharacteristics",
@@ -133,12 +132,12 @@ def fmt_ts(t: dt.datetime) -> str:
 # Como a API quer as datas do filtro. Detectado/salvo pelo comando `doctor`.
 TS_STYLES = {"iso": "%Y-%m-%dT%H:%M:%S", "isoz": "%Y-%m-%dT%H:%M:%SZ", "space": "%Y-%m-%d %H:%M:%S",
              "isoms": "%Y-%m-%dT%H:%M:%S.000Z"}
-API_TS = {"style": "iso", "shift_hours": 0}
+API_TS = {"style": "iso", "shift_hours": 0, "max_fields": 30, "url": None, "http_dataset": None}
 
 
 def api_ts(t: dt.datetime, shift=True) -> str:
     """Data UTC -> texto no formato/fuso que a API espera."""
-    if shift and API_TS["shift_hours"]:
+    if shift and API_TS.get("shift_hours"):
         t = t + dt.timedelta(hours=API_TS["shift_hours"])
     return t.strftime(TS_STYLES.get(API_TS["style"], TS_STYLES["iso"]))
 
@@ -327,8 +326,8 @@ class Schema:
     @property
     def http_dataset(self) -> str:
         """Nome do dataset de requisições HTTP nesta conta (mudou entre versões da plataforma)."""
-        forced = os.environ.get("AZION_HTTP_DATASET")
-        if forced:
+        forced = os.environ.get("AZION_HTTP_DATASET") or API_TS.get("http_dataset")
+        if forced and (not self.available or forced in self.datasets):
             return forced
         if not self.available:
             return "httpEvents"
@@ -350,7 +349,9 @@ def load_schema(client: Client | None, refresh=False, disabled=False) -> Schema:
     if disabled or client is None:
         return Schema(None)
     os.makedirs(CACHE_DIR, exist_ok=True)
-    path = os.path.join(CACHE_DIR, "schema.json")
+    import hashlib
+    key = hashlib.sha1((client.urls[0] if len(client.urls) == 1 else "default").encode()).hexdigest()[:10]
+    path = os.path.join(CACHE_DIR, f"schema-{key}.json")
     if not refresh and os.path.exists(path) and time.time() - os.path.getmtime(path) < 86400:
         with open(path) as f:
             return Schema(json.load(f))
@@ -520,7 +521,8 @@ def resolve_columns(schema: Schema, dataset: str, wanted: list[str] | None, quie
     if schema.available:
         cols = schema.datasets[dataset]["columns"]
         if not wanted:
-            return list(cols)
+            prio = {c: i for i, c in enumerate(ANALYSIS_FIELDS + BOT_FIELDS)}
+            return sorted(cols, key=lambda c: prio.get(c, len(prio)))
         missing = [w for w in wanted if w not in cols]
         if missing and not quiet:
             log(f"[aviso] campos ignorados (não existem em {dataset}): {', '.join(missing)}")
@@ -566,8 +568,20 @@ def fetch(client: Client, schema: Schema, dataset: str, filters: list[dict], col
             args = [f"limit: {lim}", f"filter: {gql_literal(flt)}"]
             if order:
                 args.append(f"orderBy: [{order}]")
-            q = "query {\n  %s(%s) {\n    %s\n  }\n}" % (dataset, ", ".join(args), "\n    ".join(cols))
-            page = client.execute(q).get(dataset) or []
+            sel = cols[: max(2, int(API_TS.get("max_fields") or 30))]
+            q = "query {\n  %s(%s) {\n    %s\n  }\n}" % (dataset, ", ".join(args), "\n    ".join(sel))
+            try:
+                page = client.execute(q).get(dataset) or []
+            except GraphQLError as e:
+                if "fields" in str(e).lower() and "limit" in str(e).lower() and len(sel) > 8:
+                    API_TS["max_fields"] = max(8, len(sel) - 5)
+                    log(f"[aviso] a API limita a quantidade de campos; tentando com {API_TS['max_fields']}.")
+                    try:
+                        save_config()
+                    except OSError:
+                        pass
+                    continue
+                raise
             new = 0
             for r in page:
                 key = r.get("requestId") or json.dumps(r, sort_keys=True)
@@ -602,11 +616,11 @@ def fetch(client: Client, schema: Schema, dataset: str, filters: list[dict], col
             if rng["begin"] >= rng["end"]:
                 break
             log(f"  ... {len(rows)} eventos lidos, continuando até {rng['end' if newest_first else 'begin']}")
-    if API_TS["shift_hours"]:  # devolve sempre em UTC
+    if API_TS.get("shift_hours"):  # devolve sempre em UTC
         for r in rows:
             t = parse_event_ts(r.get("ts"))
             if t:
-                r["ts"] = fmt_ts(t - dt.timedelta(hours=API_TS["shift_hours"]))
+                r["ts"] = fmt_ts(t - dt.timedelta(hours=API_TS.get("shift_hours") or 0))
     rows.sort(key=lambda r: str(r.get("ts", "")), reverse=newest_first)
     return rows[:max_rows] if len(filters) == 1 else rows
 
@@ -942,7 +956,7 @@ def get_client(args) -> Client:
     token = args.token or os.environ.get("AZION_TOKEN") or os.environ.get("AZION_PERSONAL_TOKEN")
     if not token:
         raise SystemExit("Defina AZION_TOKEN (Personal Token da Azion) ou use --token.")
-    return Client(token, args.url or os.environ.get("AZION_GRAPHQL_URL"), verbose=args.verbose)
+    return Client(token, args.url or os.environ.get("AZION_GRAPHQL_URL") or API_TS.get("url"), verbose=args.verbose)
 
 
 def time_window(args):
@@ -954,88 +968,125 @@ def time_window(args):
 
 
 def cmd_doctor(args):
-    """Diagnóstico: conexão, formato/fuso das datas, volume de eventos e nomes de host."""
-    client = get_client(args)
-    schema = load_schema(client, refresh=True)
-    if not schema.available:
-        raise SystemExit("Não consegui ler o schema da API (introspection).")
-    ds = schema.http_dataset
-    rb, re_ = range_names(schema, ds, "ts")
+    """Diagnóstico: endpoint/dataset com dados, formato/fuso das datas, limite de campos e nomes de host."""
+    base = get_client(args)
+    token = base.token
     now = utcnow()
     local = dt.datetime.now().astimezone()
-    print(f"Dataset HTTP: {ds}   ·   agora: {fmt_ts(now)} UTC  ({local.strftime('%H:%M:%S %Z')} no seu PC)")
-    print(f"Campos do intervalo de tempo: tsRange {{{rb}, {re_}}}")
+    print(f"Agora: {fmt_ts(now)} UTC  ({local.strftime('%H:%M:%S %Z')} no seu PC)")
 
-    def probe(style, begin, end, limit=1, extra="", fields="ts host requestId"):
+    def probe(client, ds, rb, re_, style, begin, end, limit=1, extra="", fields="ts host requestId", order=True):
         fmt = TS_STYLES[style]
-        q = ('query { %s(limit: %d, filter: {tsRange: {%s: "%s", %s: "%s"}%s}, orderBy: [ts_DESC]) { %s } }'
-             % (ds, limit, rb, begin.strftime(fmt), re_, end.strftime(fmt), extra, fields))
+        q = ('query { %s(limit: %d, filter: {tsRange: {%s: "%s", %s: "%s"}%s}%s) { %s } }'
+             % (ds, limit, rb, begin.strftime(fmt), re_, end.strftime(fmt), extra,
+                ", orderBy: [ts_DESC]" if order else "", fields))
         try:
             return client.execute(q).get(ds) or [], None
         except GraphQLError as e:
             return None, str(e)
 
-    print("\n1) Formato de data aceito e evento mais recente (janela larga de 3 dias):")
+    urls = [args.url] if args.url else list(dict.fromkeys(
+        [u for u in (os.environ.get("AZION_GRAPHQL_URL"), API_TS.get("url")) if u] + DEFAULT_URLS))
+    windows = [("última 1 h", now - dt.timedelta(hours=1), now),
+               ("últimas 24 h", now - dt.timedelta(hours=24), now),
+               ("-2 d até +1 d", now - dt.timedelta(days=2), now + dt.timedelta(days=1))]
+
+    print("\n1) Endpoints e datasets com eventos HTTP:")
     found = None
-    for style in TS_STYLES:
-        rows, err = probe(style, now - dt.timedelta(days=2), now + dt.timedelta(days=1))
-        if err:
-            print(f"   {style:6s} erro: {short(err, 110)}")
-        else:
-            print(f"   {style:6s} ok, {len(rows)} evento(s)" + (f" · mais recente ts={rows[0].get('ts')} host={rows[0].get('host')}" if rows else ""))
-            if rows and not found:
-                found = (style, rows[0])
+    for url in urls:
+        client = Client(token, url, verbose=args.verbose)
+        try:
+            raw = client.execute(INTROSPECTION)
+        except (GraphQLError, SystemExit) as e:
+            print(f"   {url}\n     sem acesso: {short(e, 140)}")
+            continue
+        sch = Schema(raw)
+        cands = [d for d in HTTP_DATASET_CANDIDATES if d in sch.datasets] or [sch.http_dataset]
+        print(f"   {url}")
+        for ds in cands:
+            rb, re_ = range_names(sch, ds, "ts")
+            for label, b, e in windows:
+                rows, err = probe(client, ds, rb, re_, "iso", b, e)
+                if err:
+                    rows, err2 = probe(client, ds, rb, re_, "iso", b, e, order=False)
+                    if err2:
+                        print(f"     {ds:16s} {label:14s} erro: {short(err, 110)}")
+                        continue
+                print(f"     {ds:16s} {label:14s} {'TEM eventos' if rows else 'vazio'}"
+                      + (f" · mais recente ts={rows[0].get('ts')} host={rows[0].get('host')}" if rows else ""))
+                if rows and not found:
+                    found = (url, client, sch, ds, rb, re_)
+                if rows:
+                    break
     if not found:
-        print("\n   Nenhum evento em 3 dias com nenhum formato. Verifique se o token é da conta/cliente certo"
-              " e se este dataset é o mesmo da tela 'HTTP Requests' do console.")
-        print("   Datasets disponíveis:", ", ".join(sorted(schema.datasets)))
+        print("\n   Nenhum endpoint/dataset retornou eventos HTTP com este token.")
+        print("   • Confira se o token é da mesma conta (cliente) que você vê no console.")
+        print("   • Descubra o que o console usa: na tela Real-Time Events, abra as ferramentas do navegador (F12) →")
+        print("     aba Rede/Network → filtre por 'graphql' → clique em Consultar no console → veja a URL e o nome")
+        print("     do dataset na query enviada. Me mande essa URL e o primeiro nome após 'query {'.")
         return
-    style, last = found
-    lt = parse_event_ts(last.get("ts"))
+    url, client, sch, ds, rb, re_ = found
+    API_TS.update(url=url, http_dataset=ds)
+
+    print(f"\n2) Formato de data e fuso (em {ds}):")
+    style_ok, last = None, None
+    for style in TS_STYLES:
+        rows, err = probe(client, ds, rb, re_, style, now - dt.timedelta(days=2), now + dt.timedelta(days=1))
+        print(f"   {style:6s} " + (f"erro: {short(err, 100)}" if err else f"ok, {len(rows)} evento(s)"))
+        if rows and not style_ok:
+            style_ok, last = style, rows[0]
+    style_ok = style_ok or "iso"
+    lt = parse_event_ts((last or {}).get("ts"))
     diff_h = (lt - now).total_seconds() / 3600 if lt else 0
     shift = round(diff_h * 2) / 2 if abs(diff_h) >= 0.75 else 0
-    print(f"\n2) Fuso: evento mais recente está {diff_h:+.2f} h em relação ao UTC atual.")
-    if shift:
-        print(f"   → a API parece usar horário deslocado em {shift:+g} h; vou compensar.")
-    else:
-        print("   → a API usa UTC (ok).")
-    API_TS.update(style=style, shift_hours=shift)
-    save_config()
-    print(f"   Ajuste salvo em {config_path()}: formato={style}, deslocamento={shift:+g} h")
+    print(f"   evento mais recente está {diff_h:+.2f} h em relação ao UTC atual → "
+          + (f"compensando {shift:+g} h" if shift else "API em UTC (ok)"))
+    API_TS.update(style=style_ok, shift_hours=shift)
 
-    print("\n3) Volume na última 1 h (amostra de até 1000 eventos):")
-    b, e = now - dt.timedelta(hours=1), now
-    if shift:
-        b, e = b + dt.timedelta(hours=shift), e + dt.timedelta(hours=shift)
-    rows, err = probe(style, b, e, limit=1000)
+    print("\n3) Limite de campos por consulta:")
+    cols = [c for c in ANALYSIS_FIELDS if c in sch.datasets[ds]["columns"]]
+    limit_ok = len(cols)
+    for n in [len(cols), 30, 25, 20, 15, 10]:
+        if n > len(cols):
+            continue
+        rows, err = probe(client, ds, rb, re_, style_ok, now - dt.timedelta(hours=1), now, fields=" ".join(cols[:n]))
+        if not err:
+            limit_ok = n
+            break
+        print(f"   {n} campos: recusado")
+    print(f"   {limit_ok} campos: ok")
+    API_TS["max_fields"] = limit_ok
+    save_config()
+    print(f"\n   Ajustes salvos em {config_path()}:\n   endpoint={url}  dataset={ds}  formato={style_ok}  "
+          f"deslocamento={shift:+g} h  máx. campos={limit_ok}")
+
+    sb = lambda t: t + dt.timedelta(hours=shift)
+    print("\n4) Hosts mais frequentes na última 1 h (amostra de até 1000 eventos):")
+    rows, err = probe(client, ds, rb, re_, style_ok, sb(now - dt.timedelta(hours=1)), sb(now), limit=1000)
     if err:
         print("   erro:", err)
-        return
-    hosts = collections.Counter(r.get("host") for r in rows)
-    print(f"   {len(rows)} evento(s){' (amostra limitada)' if len(rows) == 1000 else ''}; hosts mais frequentes:")
-    for h, n in hosts.most_common(10):
-        print(f"     {n:6d}  {h}")
-
+    else:
+        for h, n in collections.Counter(r.get("host") for r in rows).most_common(10):
+            print(f"     {n:6d}  {h}")
     if args.host:
-        want = args.host.strip().lower()
-        print(f"\n4) Host '{args.host}':")
-        for label, extra in (("igual (eq)", f', hostEq: "{args.host}"'),
-                             ("contém (ilike)", f', hostIlike: "%{args.host}%"')):
-            r2, err = probe(style, b - dt.timedelta(hours=23), e, limit=5, extra=extra)
-            print(f"   {label:15s}: " + (f"erro {short(err, 100)}" if err else f"{len(r2)} evento(s) nas últimas 24 h"
+        print(f"\n5) Host '{args.host}' nas últimas 24 h:")
+        b, e = sb(now - dt.timedelta(hours=24)), sb(now)
+        ops = sch.filter_ops(ds).get("host", {})
+        tests = [("igual (eq)", f', hostEq: "{args.host}"')]
+        if "Ilike" in ops:
+            tests.append(("contém (ilike)", f', hostIlike: "%{args.host}%"'))
+        for label, extra in tests:
+            r2, err = probe(client, ds, rb, re_, style_ok, b, e, limit=5, extra=extra)
+            print(f"   {label:15s}: " + (f"erro {short(err, 100)}" if err else f"{len(r2)} evento(s)"
                                           + (f" · ex.: {r2[0].get('host')} {r2[0].get('ts')}" if r2 else "")))
-        part = want.split(".")[0]
-        r3, err = probe(style, b - dt.timedelta(hours=23), e, limit=1000, extra=f', hostIlike: "%{part}%"')
-        if r3:
-            print(f"   hosts com '{part}' nas últimas 24 h:")
-            for h, n in collections.Counter(r.get("host") for r in r3).most_common(10):
-                print(f"     {n:6d}  {h}")
-        if "sslServerName" in schema.filter_ops(ds):
-            r4, _ = probe(style, b - dt.timedelta(hours=23), e, limit=5, extra=f', sslServerNameIlike: "%{args.host}%"',
-                          fields="ts host sslServerName")
-            if r4:
-                print(f"   por sslServerName: {len(r4)} evento(s) · ex.: host={r4[0].get('host')} sni={r4[0].get('sslServerName')}")
-    print("\nPronto. Rode o dashboard de novo; o ajuste de data é usado automaticamente.")
+        part = args.host.strip().lower().split(".")[0]
+        if "Ilike" in ops:
+            r3, _ = probe(client, ds, rb, re_, style_ok, b, e, limit=1000, extra=f', hostIlike: "%{part}%"')
+            if r3:
+                print(f"   hosts com '{part}':")
+                for h, n in collections.Counter(r.get("host") for r in r3).most_common(10):
+                    print(f"     {n:6d}  {h}")
+    print("\nPronto. Os outros comandos e o dashboard já usam esses ajustes.")
 
 
 def cmd_schema(args):

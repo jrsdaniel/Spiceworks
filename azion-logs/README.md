@@ -28,7 +28,9 @@ Os horários são em **UTC**. `-s/--since` aceita `15m`, `2h`, `7d` ou uma data 
 python3 azion_logs.py doctor --host share.linx.com.br
 ```
 
-O `doctor` testa a conexão e descobre o **formato e o fuso de data** que a API da sua conta usa, salvando o ajuste em `~/.cache/azion_logs/config.json`; todos os comandos passam a usá-lo. Ele também mostra o volume da última hora, os hosts mais frequentes e se o host informado existe (busca exata e parcial), com os nomes parecidos encontrados.
+O `doctor` testa **os dois endpoints da Azion** (o novo `api.azion.com/v4`, com `workloadEvents`, e o antigo `api.azionapi.net`, com `httpEvents`) em várias janelas de tempo e escolhe o que tem eventos. Depois descobre o **formato e o fuso de data**, mede o **limite de campos por consulta** e salva tudo em `~/.cache/azion_logs/config.json`; todos os comandos passam a usar esses ajustes. Por fim mostra os hosts mais frequentes e verifica se o host informado existe, pelo nome exato e por parte dele.
+
+Se nenhum endpoint trouxer eventos, descubra o que o console usa: na tela Real-Time Events, abra as ferramentas do navegador (F12) → aba **Rede/Network** → filtre por `graphql` → faça uma consulta no console → veja a URL chamada e o nome do dataset na query.
 
 ## 1. Descobrir campos e operadores (lidos da própria API)
 
