@@ -545,7 +545,7 @@ const DETAIL_FIELDS = ("bytesSent configurationId debugLog firewallFail geolocAs
   "originalStatus proxyStatus remoteAddress remotePort requestId requestLength requestMethod requestTime requestUri scheme sentHttpContentType " +
   "serverAddr serverPort serverProtocol sessionid solutionId sslCipher sslProtocol sslServerName status stacktrace ts time upstreamAddr " +
   "upstreamBytesReceived upstreamBytesSent upstreamCacheStatus upstreamConnectTime upstreamHeaderTime upstreamResponseTime upstreamStatus " +
-  "virtualhostId wafAttackAction wafAttackFamily wafBlock wafEvheaders wafLearning wafMatch wafScore wafTotalBlocked wafTotalProcessed").split(" ");
+  "tcpinfoRtt virtualhostId wafAttackAction wafAttackFamily wafBlock wafEvheaders wafLearning wafMatch wafScore wafTotalBlocked wafTotalProcessed").split(" ");
 const DETAIL_KEY = Object.fromEntries(DETAIL_FIELDS.map(f => [norm(f), f]));
 const detailKey = label => { const n = norm(label); return n.length > 1 ? (DETAIL_KEY[n] || (ALIAS_LOOKUP[n] && n.length > 3 ? ALIAS_LOOKUP[n] : null)) : null; };
 function parseDetails(text) {
