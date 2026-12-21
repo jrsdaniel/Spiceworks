@@ -218,6 +218,8 @@ class Client:
                         time.sleep(wait)
                         last_err = f"HTTP {e.code}: {txt}"
                         continue
+                    if e.code == 403 and "dataset" in txt.lower():
+                        raise GraphQLError(f"HTTP 403: {txt}")
                     if e.code in (401, 403):
                         raise SystemExit(f"Erro de autenticação ({e.code}) em {url}: {txt}\n"
                                          "Verifique AZION_TOKEN (Personal Token com acesso a Real-Time Events).")
@@ -302,6 +304,11 @@ class Schema:
                 "order_values": order_enum,
             }
 
+        # Contas v3: o dataset legado httpEvents pode existir sem aparecer no schema.
+        # Cria um "espelho" com o formato do workloadEvents (usado só se escolhido pelo doctor).
+        if "httpEvents" not in self.datasets and "workloadEvents" in self.datasets:
+            self.datasets["httpEvents"] = dict(self.datasets["workloadEvents"], synthetic=True)
+
     # filtro --------------------------------------------------------------
     def filter_inputs(self, ftype: str) -> dict:
         t = self.types.get(ftype) or {}
@@ -334,10 +341,10 @@ class Schema:
         if not self.available:
             return "httpEvents"
         for name in HTTP_DATASET_CANDIDATES:
-            if name in self.datasets:
+            if name in self.datasets and not self.datasets[name].get("synthetic"):
                 return name
         want = {"host", "requestUri", "status", "remoteAddress", "requestId", "requestMethod"}
-        best = max(self.datasets, key=lambda d: len(want & set(self.datasets[d]["columns"])))
+        best = max([d for d in self.datasets if not self.datasets[d].get("synthetic")], key=lambda d: len(want & set(self.datasets[d]["columns"])))
         return best
 
     def resolve_dataset(self, name: str | None) -> str:
@@ -523,6 +530,12 @@ def build_filter(schema: Schema, dataset: str, begin: dt.datetime, end: dt.datet
 # Consulta + paginação
 # --------------------------------------------------------------------------- #
 def resolve_columns(schema: Schema, dataset: str, wanted: list[str] | None, quiet=False) -> list[str]:
+    cols = _resolve_columns(schema, dataset, wanted, quiet)
+    skip = set(API_TS.get("skip_fields") or []) if dataset == schema.http_dataset else set()
+    return [c for c in cols if c not in skip]
+
+
+def _resolve_columns(schema: Schema, dataset: str, wanted: list[str] | None, quiet=False) -> list[str]:
     if schema.available:
         cols = schema.datasets[dataset]["columns"]
         if not wanted:
@@ -535,6 +548,14 @@ def resolve_columns(schema: Schema, dataset: str, wanted: list[str] | None, quie
     if wanted:
         return wanted
     return FALLBACK_HTTP_FIELDS if dataset == "httpEvents" else ["ts", "requestId"]
+
+
+_REFUSED = re.compile(r"""(?:query|unknown|invalid|cannot select|not (?:a )?valid)[^"'\n]{0,20}field[s]?\s+["'`]?(\w+)""", re.I)
+
+
+def refused_fields(msg: str) -> list[str]:
+    """Nomes de campos que a API disse não aceitar (ex.: 'Cannot query field "x" on type ...')."""
+    return list(dict.fromkeys(_REFUSED.findall(msg or "")))
 
 
 class _RangeView:
@@ -578,7 +599,18 @@ def fetch(client: Client, schema: Schema, dataset: str, filters: list[dict], col
             try:
                 page = client.execute(q).get(dataset) or []
             except GraphQLError as e:
-                if "fields" in str(e).lower() and "limit" in str(e).lower() and len(sel) > 8:
+                msg = str(e)
+                if "client id" in msg.lower() and "clientIdEq" in flt:
+                    flt.pop("clientIdEq")
+                    API_TS["client_id"] = None
+                    log("[aviso] a API não aceita filtro por clientId; removido.")
+                    continue
+                bad = [c for c in refused_fields(msg) if c in sel and c != "ts"]
+                if bad and ("field" in msg.lower() or "campo" in msg.lower()):
+                    cols = [c for c in cols if c not in bad]
+                    log(f"[aviso] campos não aceitos neste dataset, removidos: {', '.join(bad)}")
+                    continue
+                if "fields" in msg.lower() and "limit" in msg.lower() and len(sel) > 8:
                     API_TS["max_fields"] = max(8, len(sel) - 5)
                     log(f"[aviso] a API limita a quantidade de campos; tentando com {API_TS['max_fields']}.")
                     try:
@@ -989,6 +1021,7 @@ def cmd_doctor(args):
     def probe(client, ds, rb, re_, style, begin, end, limit=1, extra="", fields="ts host requestId", order=True,
               use_cid=True):
         fmt = TS_STYLES[style]
+        orig_extra = extra
         c = API_TS.get("client_id")
         if use_cid and c and ', clientIdEq' not in extra:
             extra = f', clientIdEq: "{c}"' + extra
@@ -998,6 +1031,10 @@ def cmd_doctor(args):
         try:
             return client.execute(q).get(ds) or [], None
         except GraphQLError as e:
+            if "client id" in str(e).lower() and API_TS.get("client_id"):
+                print("   (a API não aceita filtro por clientId; seguindo sem ele)")
+                API_TS["client_id"] = None
+                return probe(client, ds, rb, re_, style, begin, end, limit, orig_extra, fields, order, use_cid)
             return None, str(e)
 
     urls = [args.url] if args.url else list(dict.fromkeys(
@@ -1016,10 +1053,10 @@ def cmd_doctor(args):
             print(f"   {url}\n     sem acesso: {short(e, 140)}")
             continue
         sch = Schema(raw)
-        cands = [d for d in HTTP_DATASET_CANDIDATES if d in sch.datasets] or [sch.http_dataset]
+        cands = list(dict.fromkeys(HTTP_DATASET_CANDIDATES + [sch.http_dataset]))
         print(f"   {url}")
         for ds in cands:
-            rb, re_ = range_names(sch, ds, "ts")
+            rb, re_ = range_names(sch, ds, "ts") if ds in sch.datasets else ("begin", "end")
             for label, b, e in windows:
                 rows, err = probe(client, ds, rb, re_, "iso", b, e)
                 if cid and not err and not rows:
@@ -1066,18 +1103,30 @@ def cmd_doctor(args):
           + (f"compensando {shift:+g} h" if shift else "API em UTC (ok)"))
     API_TS.update(style=style_ok, shift_hours=shift)
 
-    print("\n3) Limite de campos por consulta:")
-    cols = [c for c in ANALYSIS_FIELDS if c in sch.datasets[ds]["columns"]]
-    limit_ok = len(cols)
-    for n in [len(cols), 30, 25, 20, 15, 10]:
-        if n > len(cols):
-            continue
+    print("\n3) Campos aceitos e limite de campos por consulta:")
+    cols = [c for c in ANALYSIS_FIELDS if c in sch.datasets[ds]["columns"] or sch.datasets[ds].get("synthetic")]
+    skipped, n, limit_ok = [], len(cols), None
+    for _ in range(15):
         rows, err = probe(client, ds, rb, re_, style_ok, now - dt.timedelta(hours=1), now, fields=" ".join(cols[:n]))
         if not err:
             limit_ok = n
             break
-        print(f"   {n} campos: recusado")
+        bad = [c for c in refused_fields(err) if c in cols[:n] and c != "ts"]
+        if bad:
+            skipped += bad
+            cols = [c for c in cols if c not in bad]
+            n = min(n, len(cols))
+        elif n > 8:
+            print(f"   {n} campos: recusado")
+            n = max(8, n - 5)
+        else:
+            print("   erro:", short(err, 120))
+            break
+    if skipped:
+        print(f"   campos que este dataset não tem (ignorados): {', '.join(skipped)}")
+    limit_ok = limit_ok or n
     print(f"   {limit_ok} campos: ok")
+    API_TS["skip_fields"] = skipped
     API_TS["max_fields"] = limit_ok
     save_config()
     print(f"\n   Ajustes salvos em {config_path()}:\n   endpoint={url}  dataset={ds}  clientId={API_TS.get('client_id') or '-'}  formato={style_ok}  "
@@ -1182,6 +1231,8 @@ def cmd_schema(args):
         print("Datasets disponíveis:\n")
         for ds in sorted(schema.datasets):
             d = schema.datasets[ds]
+            if d.get("synthetic"):
+                continue
             print(f"  {ds:32s} {len(d['columns']):3d} campos")
         print(f"\nDataset de requisições HTTP detectado: {schema.http_dataset}")
         print("Detalhe: azion_logs.py schema <dataset>")
