@@ -401,7 +401,10 @@ function analyze(e) {
   if (stk) for (const [ph, list] of Object.entries(stk)) for (const r of list) applied.push(`${phaseLbl(ph)}: ${r}`);
   const fwHint = fwRules.length ? ` · regra(s) do Firewall executadas: ${fwRules.join(", ")}` : "";
   const sentBytes = upNum(e.upstreamBytesSent);
-  if (e._functions && e._functions.length) applied.push(`Edge Function: ${[...new Set(e._functions.map(f => f.functionId).filter(Boolean))].join(", ") || "executada"} (${e._functions.length} linha(s) de log)`);
+  if (e._functions && e._functions.length) {
+    applied.push(`Edge Function: ${[...new Set(e._functions.map(f => f.functionId).filter(Boolean))].join(", ") || "executada"} (${e._functions.length} linha(s) de log)`);
+    for (const f of e._functions.slice(0, 20)) { const l = String((f._raw || f).line ?? "").trim(); if (l) applied.push(`Function log: ${l.length > 300 ? l.slice(0, 300) + "…" : l}`); }
+  }
 
   if (wafBlocked) { group = "WAF bloqueou"; reason = `WAF bloqueou: regra(s) ${rules.join(",") || "-"}${fam}`; }
   else if (botBlock) { group = "Bot Manager"; reason = `Bot Manager: ação ${bot.action}`; }
@@ -478,6 +481,7 @@ function analyze(e) {
     if (a.startsWith("WAF")) rules.forEach(r => keys.push(`WAF regra ${r}${wafBlocked ? "" : " (não bloqueou)"}`));
     else if (a.startsWith("Bot Manager")) keys.push(`Bot Manager: ${bot.action || "-"}`);
     else if (a.startsWith("Edge Function")) keys.push("Edge Function");
+    else if (a.startsWith("Function log: ")) { const t = a.slice(14).match(/^(\[[^\]]{1,40}\]){1,2}/); if (t) keys.push(`Function ${t[0]}`); }
     else keys.push(a);
   }
   e._ruleKeys = keys.length ? [...new Set(keys)] : ["Nenhuma"];
@@ -509,8 +513,8 @@ function merge(rows) {
     const isHttp = has(r.status) || has(r.host) && (has(r.remoteAddress) || has(r.upstreamAddr));
     const isBot = !has(r.status) && (has(r.action) || has(r.botCategory));
     const isFn = !has(r.status) && has(r.functionId);
-    if (isBot && r.requestId) bots.set(r.requestId, r);
-    else if (isFn && r.requestId) { if (!fns.has(r.requestId)) fns.set(r.requestId, []); fns.get(r.requestId).push(r); }
+    if (isFn && r.requestId) { if (!fns.has(r.requestId)) fns.set(r.requestId, []); fns.get(r.requestId).push(r); }
+    else if (isBot && r.requestId) bots.set(r.requestId, r);
     else if (isHttp) http.push(r);
     else others.push(r);
   }
@@ -549,7 +553,7 @@ async function load(files) {
     try {
       const rows = await readFile(f);
       S.files.push({ name: f.name, n: rows.length });
-      for (const r of rows) raw.push(canonical(expandRow(r)));
+      for (const r of rows) { const c = canonical(expandRow(r)); if (!has(c.requestId) && has(r.id) && (has(c.functionId) || "line" in r)) c.requestId = String(r.id); raw.push(c); }
     } catch (err) { S.files.push({ name: f.name, n: 0, err: err.message }); }
   }
   HAS_UPSTREAM_FIELD = ["upstreamAddr", "upstreamBytesSent", "upstreamBytesReceived", "upstreamResponseTime", "upstreamStatus"].some(f => USED.has(f));
