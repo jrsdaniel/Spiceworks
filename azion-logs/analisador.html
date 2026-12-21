@@ -209,6 +209,8 @@ const ALIASES = {
   upstreamCacheStatus: ["upstreamcachestatus", "cachestatus", "cache"],
   upstreamResponseTime: ["upstreamresponsetime", "upstreamresponsetimestr"],
   upstreamConnectTime: ["upstreamconnecttime", "upstreamconnecttimestr"],
+  upstreamHeaderTime: ["upstreamheadertime"],
+  upstreamBytesSent: ["upstreambytessent"], upstreamBytesReceived: ["upstreambytesreceived"],
   requestMethod: ["requestmethod", "method"],
   requestUri: ["requesturi", "uri", "path", "url"],
   scheme: ["scheme"],
@@ -243,7 +245,12 @@ function expandRow(row) {
   const out = Object.assign({}, row);
   for (const [k, v] of Object.entries(row)) {
     if (typeof v !== "string" || v.length < 8) continue;
-    const t = v.trim();
+    const t = v.trim().replace(/^"+|"+$/g, "");
+    const parts = t.split(/\s+\|\s+/);
+    if (parts.length >= 3 && parts.filter(x => /^[A-Za-z_][\w.]*\s*:/.test(x)).length >= 3) {
+      for (const x of parts) { const i = x.indexOf(":"); if (i < 1) continue; const kk = x.slice(0, i).trim(); if (/^[A-Za-z_][\w.]*$/.test(kk) && !(kk in out)) out[kk] = x.slice(i + 1).trim(); }
+      continue;
+    }
     if (/^[\[{]/.test(t)) {
       try { const o = JSON.parse(t); if (o && typeof o === "object") { for (const [kk, vv] of Object.entries(flatten(Array.isArray(o) ? o[0] || {} : o))) if (!(kk in out)) out[kk] = vv; continue; } } catch (e) {}
     }
@@ -289,7 +296,10 @@ function parseCSV(text) {
   if (field !== "" || row.length) { row.push(field); rows.push(row); }
   if (!rows.length) return [];
   const head = rows[0].map(h => h.trim());
-  return rows.slice(1).map(r => Object.fromEntries(head.map((h, i) => [h, r[i] ?? ""])));
+  return rows.slice(1).map(r => {
+    if (r.length > head.length) r = r.slice(0, head.length - 1).concat(r.slice(head.length - 1).join(delim));
+    return Object.fromEntries(head.map((h, i) => [h, r[i] ?? ""]));
+  });
 }
 function findArray(o, depth = 0) {
   if (Array.isArray(o)) return o;
@@ -342,7 +352,11 @@ const groupColor = g => { const i = GROUPS.indexOf(g); return i >= 0 ? `var(${GR
 
 let HAS_UPSTREAM_FIELD = false;
 function analyze(e) {
-  const st = toInt(e.status), upAddr = has(e.upstreamAddr) ? String(e.upstreamAddr) : "";
+  const st = toInt(e.status), addr = has(e.upstreamAddr) ? String(e.upstreamAddr) : "";
+  const upNum = v => { const n = parseFloat(String(v ?? "").split(/[,\s]/)[0]); return isNaN(n) ? 0 : n; };
+  const viaBytes = !addr && (upNum(e.upstreamBytesSent) > 0 || upNum(e.upstreamBytesReceived) > 0 || upNum(e.upstreamResponseTime) > 0 || upNum(e.upstreamHeaderTime) > 0 || (has(e.upstreamStatus) && /^\d/.test(String(e.upstreamStatus))));
+  const upAddr = addr || (viaBytes ? `origin da Edge App ${e.configurationId || "?"}` : "");
+  e._origin = addr || (viaBytes ? `(endereço não exportado · app ${e.configurationId || "?"})` : "-");
   const upSt = has(e.upstreamStatus) ? String(e.upstreamStatus) : "";
   const cache = String(e.upstreamCacheStatus || "").trim().toUpperCase();
   const rules = wafRules(e.wafMatch), det = wafDetail(e.wafMatch);
@@ -381,7 +395,7 @@ function analyze(e) {
   } else if (CACHE_EDGE.has(cache)) { end = "Azion"; endWhy = `respondida pelo cache da Azion (${cache})`; applied.push(`Cache: ${cache}`); }
   else if ([301, 302, 303, 307, 308].includes(st)) { end = "Azion"; endWhy = `redirect ${st} (Rules Engine)`; applied.push(`Rules Engine: redirect ${st}`); }
   else if (e._functions && e._functions.length) { end = "Azion"; endWhy = "respondida por Edge Function"; }
-  else if (!HAS_UPSTREAM_FIELD) { end = "Indeterminado"; endWhy = "o arquivo não tem o campo upstreamAddr (inclua-o na exportação)"; }
+  else if (!HAS_UPSTREAM_FIELD) { end = "Indeterminado"; endWhy = "o arquivo não tem campos do upstream (upstreamAddr/upstreamStatus/upstreamBytesSent)"; }
   else if (st != null) { end = "Azion"; endWhy = st >= 500 ? "erro gerado na Azion" : `respondida pela Azion sem ir ao origin (${st})`; }
   else { end = "Indeterminado"; endWhy = "evento sem status HTTP (ex.: só Bot Manager ou Function)"; }
 
@@ -403,7 +417,8 @@ function parseTs(ts) {
   if (!ts && ts !== 0) return null;
   let s = String(ts).trim();
   if (/^\d{10,13}$/.test(s)) return new Date(s.length === 10 ? +s * 1000 : +s);
-  s = s.replace(" ", "T");
+  if (/ at /i.test(s)) s = s.replace(/ at /i, " ");
+  else s = s.replace(" ", "T");
   if (/^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?$/.test(s)) s += "Z";
   let d = new Date(s);
   if (isNaN(d)) d = new Date(String(ts));  // ex.: "Dec 21, 2026, 13:57:41"
@@ -460,7 +475,7 @@ async function load(files) {
       for (const r of rows) raw.push(canonical(expandRow(r)));
     } catch (err) { S.files.push({ name: f.name, n: 0, err: err.message }); }
   }
-  HAS_UPSTREAM_FIELD = USED.has("upstreamAddr");
+  HAS_UPSTREAM_FIELD = ["upstreamAddr", "upstreamBytesSent", "upstreamBytesReceived", "upstreamResponseTime", "upstreamStatus"].some(f => USED.has(f));
   const m = merge(raw);
   S.all = S.all.concat(m.rows.map(analyze));
   S.extra = m.extra;
@@ -478,7 +493,7 @@ function renderFieldMap() {
   const want = ["requestId", "ts", "host", "status", "remoteAddress", "upstreamAddr", "upstreamStatus", "upstreamCacheStatus", "wafMatch", "wafBlock", "configurationId"];
   const missing = want.filter(c => !USED.has(c));
   $("fieldMap").innerHTML = [...USED.entries()].map(([c, s]) => `<code>${esc(c)}</code> ← ${[...s].map(esc).join(", ")}`).join(" · ") +
-    (missing.length ? `<div style="margin-top:6px;color:var(--critical)">Ausentes no arquivo: ${missing.map(m => `<code>${m}</code>`).join(", ")}. Sem <code>upstreamAddr</code>/<code>upstreamStatus</code> não dá para saber com certeza se a conexão chegou ao origin; inclua esses campos na exportação.</div>` : "");
+    (missing.length ? `<div style="margin-top:6px;color:var(--critical)">Ausentes no arquivo: ${missing.map(m => `<code>${m}</code>`).join(", ")}. Sem <code>upstreamAddr</code>/<code>upstreamStatus</code> a ida ao origin é deduzida por <code>upstreamBytesSent</code>/<code>upstreamResponseTime</code>, e o endereço do origin não aparece.</div>` : "");
 }
 
 // filtros
@@ -488,7 +503,7 @@ function statusMatch(st, spec) {
   if (!spec) return true;
   return spec.split(/[,\s]+/).filter(Boolean).some(p => /^\dxx$/i.test(p) ? String(st ?? "").startsWith(p[0]) : String(st ?? "") === p);
 }
-const CHIP_LBL = { _ruleKey: "Regra", host: "Host", remoteAddress: "IP", upstreamAddr: "Origin", status: "Status", _end: "Encerrou em", _group: "Categoria", configurationId: "Edge App", _cross: "IP×Host×Regra" };
+const CHIP_LBL = { _ruleKey: "Regra", host: "Host", remoteAddress: "IP", _origin: "Origin", status: "Status", _end: "Encerrou em", _group: "Categoria", configurationId: "Edge App", _cross: "IP×Host×Regra" };
 const crossKey = e => `${e.remoteAddress || "-"} → ${e.host || "-"} → ${e._rules.length ? "WAF " + e._rules.join(",") : (e._group || e._end)}`;
 function chipMatch(e, c) {
   if (c.field === "_ruleKey") return e._ruleKeys.includes(c.value);
@@ -535,17 +550,17 @@ function renderKpis() {
 }
 
 const COLS = [["requestId", "Request ID"], ["ts", "Timestamp"], ["host", "Host"], ["status", "Status"], ["remoteAddress", "IP de origem"],
-  ["upstreamAddr", "Origin da aplicação"], ["_end", "Encerrou em"], ["_reason", "Regra / motivo"]];
+  ["_origin", "Origin da aplicação"], ["_end", "Encerrou em"], ["_reason", "Regra / motivo"]];
 function renderTable() {
   const ev = S.filtered, rows = ev.slice(0, S.shown);
   $("evCount").textContent = `· ${fmtN(ev.length)} no filtro${ev.length > rows.length ? `, mostrando ${fmtN(rows.length)}` : ""}`;
   const arrow = k => S.sort.k === k ? (S.sort.dir > 0 ? " ▲" : " ▼") : "";
   $("evTable").innerHTML = `<thead><tr>${COLS.map(([k, l]) => `<th data-k="${k}">${l}${arrow(k)}</th>`).join("")}</tr></thead><tbody>` +
     rows.map((e, i) => `<tr data-i="${i}" tabindex="0">${COLS.map(([k]) => {
-      if (k === "ts") return `<td class="mono">${esc(e._date ? e._date.toISOString().replace("T", " ").slice(0, 19) + "Z" : e.ts ?? "-")}</td>`;
+      if (k === "ts") return `<td class="mono">${esc(e._date ? fmtLocal(e._date) : e.ts ?? "-")}</td>`;
       if (k === "_end") return `<td><span class="end"><b>${esc(e._end)}</b></span></td>`;
       if (k === "_reason") return `<td title="${esc(e._applied.join(" | "))}"><span class="grp"><span class="dot" style="background:${groupColor(e._group)}"></span>${esc(e._reason)}</span></td>`;
-      return `<td class="${["requestId", "remoteAddress", "upstreamAddr"].includes(k) ? "mono" : ""}" title="${esc(e[k])}">${esc(has(e[k]) ? e[k] : "-")}</td>`;
+      return `<td class="${["requestId", "remoteAddress", "_origin"].includes(k) ? "mono" : ""}" title="${esc(e[k])}">${esc(has(e[k]) ? e[k] : "-")}</td>`;
     }).join("")}</tr>`).join("") + `</tbody>`;
   $("evTable").querySelectorAll("th").forEach(th => th.onclick = () => { const k = th.dataset.k; S.sort = { k, dir: S.sort.k === k ? -S.sort.dir : -1 }; apply(); });
   $("evTable").querySelectorAll("tbody tr").forEach(tr => { const open = () => openDetail(rows[+tr.dataset.i]); tr.onclick = open; tr.onkeydown = e => { if (e.key === "Enter") open(); }; });
@@ -566,7 +581,7 @@ function renderRanks() {
   rankTable($("rkRule"), countBy(ev, e => e._ruleKeys), "_ruleKey", 15);
   rankTable($("rkHost"), countBy(ev, e => String(e.host ?? "-")), "host");
   rankTable($("rkIp"), countBy(ev, e => String(e.remoteAddress ?? "-")), "remoteAddress");
-  rankTable($("rkOrigin"), countBy(ev, e => has(e.upstreamAddr) ? String(e.upstreamAddr) : "-"), "upstreamAddr"); $("rkOrigin").querySelectorAll("td.lbl").forEach(td => { if (td.textContent === "-") td.textContent = "— (não foi ao origin)"; });
+  rankTable($("rkOrigin"), countBy(ev, e => e._origin), "_origin"); $("rkOrigin").querySelectorAll("td.lbl").forEach(td => { if (td.textContent === "-") td.textContent = "— (não foi ao origin)"; });
   rankTable($("rkStatus"), countBy(ev, e => String(e.status ?? "-")), "status");
   rankTable($("rkCross"), countBy(ev, crossKey), "_cross", 15);
   rankTable($("rkCfg"), countBy(ev, e => String(e.configurationId ?? "-")), "configurationId");
@@ -580,7 +595,8 @@ function renderLegend() {
   $("legend").querySelectorAll("button").forEach(b => b.onclick = () => { const g = b.dataset.g; S.hidden.has(g) ? S.hidden.delete(g) : S.hidden.add(g); apply(); });
 }
 const STEPS = [1, 5, 10, 30, 60, 300, 900, 1800, 3600, 10800, 21600, 43200, 86400];
-const fmtUtc = (d, s) => s < 60 ? `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}` : `${pad(d.getUTCDate())}/${pad(d.getUTCMonth() + 1)} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+const fmtUtc = (d, s) => s < 60 ? `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}` : `${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const fmtLocal = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 const stepLbl = s => s < 60 ? `${s} s` : s < 3600 ? `${s / 60} min` : s < 86400 ? `${s / 3600} h` : "1 dia";
 function niceStep(v) { if (v <= 1) return 1; const p = Math.pow(10, Math.floor(Math.log10(v))); for (const k of [1, 2, 5, 10]) if (k * p >= v) return k * p; return 10 * p; }
 function renderChart() {
@@ -594,7 +610,7 @@ function renderChart() {
   const groups = presentGroups().filter(g => !S.hidden.has(g));
   const rows = Array.from({ length: n }, (_, i) => ({ t: new Date(start + i * step * 1000), c: {}, total: 0 }));
   for (const e of S.filtered) { const t = e._date?.getTime(); if (!t) continue; const i = Math.floor((t - start) / 1000 / step); const g = e._group || "Sem bloqueio"; rows[i].c[g] = (rows[i].c[g] || 0) + 1; rows[i].total++; }
-  $("bucketLbl").textContent = `· barras de ${stepLbl(step)} (UTC)`;
+  $("bucketLbl").textContent = `· barras de ${stepLbl(step)} (horário local)`;
   const W = Math.max(320, box.clientWidth), H = 220, m = { l: 44, r: 8, t: 8, b: 26 }, iw = W - m.l - m.r, ih = H - m.t - m.b;
   const max = Math.max(1, ...rows.map(r => r.total)), tstep = niceStep(max / 4), nice = Math.ceil(max / tstep) * tstep;
   const y = v => m.t + ih - (v / nice) * ih, bw = iw / n, gap = Math.min(2, bw * .2), w = Math.max(1, bw - gap);
@@ -613,7 +629,7 @@ function renderChart() {
   box.insertAdjacentHTML("afterbegin", svg);
   box.querySelectorAll("rect.hit").forEach(h => {
     h.onmousemove = ev => { const r = rows[+h.dataset.i];
-      tip.innerHTML = `<div class="t">${fmtUtc(r.t, step)} UTC · ${stepLbl(step)}</div>` + groups.filter(g => r.c[g]).map(g => `<div class="row"><span><span class="dot" style="background:${groupColor(g)}"></span>${esc(g)}</span><strong>${fmtN(r.c[g])}</strong></div>`).join("") + `<div class="row" style="margin-top:4px;border-top:1px solid var(--border);padding-top:4px"><span>Total</span><strong>${fmtN(r.total)}</strong></div>`;
+      tip.innerHTML = `<div class="t">${fmtUtc(r.t, step)} · ${stepLbl(step)}</div>` + groups.filter(g => r.c[g]).map(g => `<div class="row"><span><span class="dot" style="background:${groupColor(g)}"></span>${esc(g)}</span><strong>${fmtN(r.c[g])}</strong></div>`).join("") + `<div class="row" style="margin-top:4px;border-top:1px solid var(--border);padding-top:4px"><span>Total</span><strong>${fmtN(r.total)}</strong></div>`;
       tip.style.display = "block"; const bx = box.getBoundingClientRect(); let lx = ev.clientX - bx.left + 14; if (lx + tip.offsetWidth > bx.width) lx = ev.clientX - bx.left - tip.offsetWidth - 14;
       tip.style.left = lx + "px"; tip.style.top = Math.max(0, ev.clientY - bx.top - 20) + "px"; h.setAttribute("fill", "rgba(127,127,127,.08)"); };
     h.onmouseleave = () => { tip.style.display = "none"; h.setAttribute("fill", "transparent"); };
@@ -627,7 +643,7 @@ function openDetail(e) {
   $("dwTitle").textContent = `Request ${e.requestId || "(sem ID)"}`;
   const stopAt = e._end === "Azion" ? "edge" : e._end === "Origin" ? "origin" : "";
   const node = (lbl, cls) => `<span class="node ${cls}">${esc(lbl)}</span>`;
-  const flow = `<div class="flow">${node("Cliente " + (e.remoteAddress || "?"), "")}<span class="arrow">→</span>${node("Azion (" + (e.host || "host?") + ")", stopAt === "edge" ? "stop" : "")}<span class="arrow">→</span>${node("Origin " + (has(e.upstreamAddr) ? e.upstreamAddr : "—"), stopAt === "origin" ? "stop" : stopAt === "edge" ? "dim" : "")}</div>`;
+  const flow = `<div class="flow">${node("Cliente " + (e.remoteAddress || "?"), "")}<span class="arrow">→</span>${node("Azion (" + (e.host || "host?") + ")", stopAt === "edge" ? "stop" : "")}<span class="arrow">→</span>${node("Origin " + (has(e._origin) ? e._origin : "—"), stopAt === "origin" ? "stop" : stopAt === "edge" ? "dim" : "")}</div>`;
   const others = S.all.filter(x => x !== e && x.remoteAddress && x.remoteAddress === e.remoteAddress);
   $("dwBody").innerHTML =
     `<div class="verdict" style="border-left-color:${groupColor(e._group)}"><strong>Encerrou em: ${esc(e._end)}</strong> — ${esc(e._endWhy)}${e._group ? `<br>Categoria: ${esc(e._group)}` : ""}${e._reason !== e._endWhy && e._group ? ` · ${esc(e._reason)}` : ""}</div>` + flow +
@@ -638,7 +654,7 @@ function openDetail(e) {
       <div>Método / URI</div><div class="mono">${esc((e.requestMethod || "") + " " + (e.requestUri || ""))}</div>
       <div>Status</div><div class="mono">${esc(e.status ?? "-")}${has(e.upstreamStatus) ? ` (origin respondeu ${esc(e.upstreamStatus)})` : ""}</div>
       <div>IP de origem</div><div class="mono">${esc(e.remoteAddress || "-")}${e.geolocCountryName ? " · " + esc(e.geolocCountryName) : ""}${e.geolocAsn ? " · " + esc(e.geolocAsn) : ""}</div>
-      <div>Origin da aplicação</div><div class="mono">${esc(has(e.upstreamAddr) ? e.upstreamAddr : "— (não foi ao origin)")}</div>
+      <div>Origin da aplicação</div><div class="mono">${esc(has(e._origin) ? e._origin : "— (não foi ao origin)")}</div>
       <div>Edge Application</div><div class="mono">${esc(e.configurationId || "-")}</div>
       <div>Cache</div><div class="mono">${esc(e.upstreamCacheStatus || "-")}</div>
     </div>
@@ -661,7 +677,7 @@ document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(
 // exportação
 $("csvBtn").onclick = () => {
   const cols = [["requestId", "Request ID"], ["ts", "Timestamp"], ["host", "Host"], ["status", "Status"], ["remoteAddress", "IP de origem"],
-    ["upstreamAddr", "Origin da aplicacao"], ["upstreamStatus", "Status do origin"], ["_end", "Encerrou em"], ["_endWhy", "Detalhe do encerramento"],
+    ["_origin", "Origin da aplicacao"], ["upstreamStatus", "Status do origin"], ["_end", "Encerrou em"], ["_endWhy", "Detalhe do encerramento"],
     ["_group", "Categoria"], ["_reason", "Regra / motivo"], ["_applied", "Regras aplicadas"], ["requestMethod", "Metodo"], ["requestUri", "URI"],
     ["configurationId", "Edge Application"], ["upstreamCacheStatus", "Cache"], ["geolocCountryName", "Pais"], ["geolocAsn", "ASN"], ["httpUserAgent", "User-Agent"]];
   const q = v => { let s = Array.isArray(v) ? v.join(" | ") : String(v ?? ""); if (/^[=+\-@]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
