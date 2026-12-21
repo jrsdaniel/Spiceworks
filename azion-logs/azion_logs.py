@@ -1019,6 +1019,8 @@ def cmd_doctor(args):
                 if rows:
                     break
     if not found:
+        found = sweep_datasets(token, urls, now, args.verbose)
+    if not found:
         print("\n   Nenhum endpoint/dataset retornou eventos HTTP com este token.")
         print("   • Confira se o token é da mesma conta (cliente) que você vê no console.")
         print("   • Descubra o que o console usa: na tela Real-Time Events, abra as ferramentas do navegador (F12) →")
@@ -1087,6 +1089,59 @@ def cmd_doctor(args):
                 for h, n in collections.Counter(r.get("host") for r in r3).most_common(10):
                     print(f"     {n:6d}  {h}")
     print("\nPronto. Os outros comandos e o dashboard já usam esses ajustes.")
+
+
+def sweep_datasets(token, urls, now, verbose=False):
+    """Procura dados em qualquer dataset (para descobrir a conta/clientId do token) e,
+    achando um clientId, tenta o dataset HTTP filtrando por ele."""
+    print("\n   Procurando dados em TODOS os datasets (últimos 3 dias), para identificar a conta do token:")
+    client_ids = collections.Counter()
+    for url in urls:
+        client = Client(token, url, verbose=verbose)
+        try:
+            sch = Schema(client.execute(INTROSPECTION))
+        except (GraphQLError, SystemExit):
+            continue
+        print(f"   {url}")
+        for ds in sorted(sch.datasets):
+            cols = sch.datasets[ds]["columns"]
+            if "ts" not in cols:
+                continue
+            rb, re_ = range_names(sch, ds, "ts")
+            want = ["ts"] + [c for c in ("clientId", "accountId", "accountName", "host", "userName", "userEmail",
+                                         "authorName", "title", "resourceType") if c in cols]
+            q = ('query { %s(limit: 3, filter: {tsRange: {%s: "%s", %s: "%s"}}, orderBy: [ts_DESC]) { %s } }'
+                 % (ds, rb, fmt_ts(now - dt.timedelta(days=3)), re_, fmt_ts(now + dt.timedelta(days=1)), " ".join(want)))
+            try:
+                rows = client.execute(q).get(ds) or []
+            except GraphQLError as e:
+                print(f"     {ds:30s} erro: {short(e, 80)}")
+                continue
+            if rows:
+                sample = ", ".join(f"{k}={short(v, 40)}" for k, v in rows[0].items() if k != "ts" and v not in (None, ""))
+                print(f"     {ds:30s} TEM dados · ts={rows[0].get('ts')} {sample}")
+                for r in rows:
+                    if r.get("clientId"):
+                        client_ids[str(r["clientId"])] += 1
+            else:
+                print(f"     {ds:30s} vazio")
+        http = next((d for d in HTTP_DATASET_CANDIDATES if d in sch.datasets), None)
+        if http and client_ids and "clientId" in sch.filter_ops(http):
+            rb, re_ = range_names(sch, http, "ts")
+            for cid, _ in client_ids.most_common(3):
+                q = ('query { %s(limit: 1, filter: {tsRange: {%s: "%s", %s: "%s"}, clientIdEq: "%s"}, orderBy: [ts_DESC]) { ts host } }'
+                     % (http, rb, fmt_ts(now - dt.timedelta(days=2)), re_, fmt_ts(now + dt.timedelta(days=1)), cid))
+                try:
+                    rows = client.execute(q).get(http) or []
+                except GraphQLError as e:
+                    print(f"   {http} com clientId={cid}: erro {short(e, 80)}")
+                    continue
+                print(f"   {http} com clientId={cid}: {'TEM eventos' if rows else 'vazio'}")
+        if client_ids:
+            print(f"   clientId(s) vistos para este token: {', '.join(client_ids)}")
+            print("   Compare com o ID da conta linx.com.br no console (menu da conta → Account Settings).")
+        break  # os dois endpoints expõem os mesmos datasets; basta um
+    return None
 
 
 def cmd_schema(args):
