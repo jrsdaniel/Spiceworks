@@ -382,10 +382,10 @@ function parseStack(v) {
 function analyze(e) {
   const st = toInt(e.status), addr = has(e.upstreamAddr) ? String(e.upstreamAddr) : "";
   const upNum = v => { const n = parseFloat(String(v ?? "").split(/[,\s]/)[0]); return isNaN(n) ? 0 : n; };
-  const viaBytes = !addr && (upNum(e.upstreamBytesSent) > 0 || upNum(e.upstreamBytesReceived) > 0 || upNum(e.upstreamResponseTime) > 0 || upNum(e.upstreamHeaderTime) > 0 || (has(e.upstreamStatus) && /^\d/.test(String(e.upstreamStatus))));
+  const viaBytes = !addr && (upNum(e.upstreamBytesSent) > 0 || upNum(e.upstreamBytesReceived) > 0 || upNum(e.upstreamResponseTime) > 0 || upNum(e.upstreamHeaderTime) > 0 || (has(e.upstreamStatus) && /^[1-9]/.test(String(e.upstreamStatus))));
   const upAddr = addr || (viaBytes ? `origin da Edge App ${e.configurationId || "?"}` : "");
   e._origin = addr || (viaBytes ? `(endereço não exportado · app ${e.configurationId || "?"})` : "-");
-  const upSt = has(e.upstreamStatus) ? String(e.upstreamStatus) : "";
+  const upSt = has(e.upstreamStatus) && /^[1-9]/.test(String(e.upstreamStatus)) ? String(e.upstreamStatus) : "";
   const cache = String(e.upstreamCacheStatus || "").trim().toUpperCase();
   const rules = wafRules(e.wafMatch), det = wafDetail(e.wafMatch);
   const fam = truthy(e.wafAttackFamily) ? ` [${e.wafAttackFamily}]` : "";
