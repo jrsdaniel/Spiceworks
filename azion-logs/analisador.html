@@ -245,7 +245,10 @@ const ALIAS_LOOKUP = (() => { const m = {}; for (const [c, list] of Object.entri
 
 function flatten(obj, prefix = "", out = {}) {
   for (const [k, v] of Object.entries(obj || {})) {
-    if (v && typeof v === "object" && /^stack_?trace$/i.test(k)) out[prefix ? `${prefix}.${k}` : k] = JSON.stringify(v);
+    if (Array.isArray(v) && v.length && v.every(x => x && typeof x === "object" && "key" in x && "value" in x)) {
+      for (const x of v) { const kk = String(x.key); if (!(kk in out)) out[kk] = x.value && typeof x.value === "object" ? JSON.stringify(x.value) : x.value; }
+    }
+    else if (v && typeof v === "object" && /^stack_?trace$/i.test(k)) out[prefix ? `${prefix}.${k}` : k] = JSON.stringify(v);
     else if (v && typeof v === "object" && !Array.isArray(v)) flatten(v, prefix ? `${prefix}.${k}` : k, out);
     else out[prefix ? `${prefix}.${k}` : k] = Array.isArray(v) ? v.join(", ") : v;
   }
@@ -552,7 +555,10 @@ async function load(files) {
   for (const f of files) {
     try {
       const rows = await readFile(f);
-      S.files.push({ name: f.name, n: rows.length });
+      const cols = rows.length ? Object.keys(rows[0]) : [];
+      const filled = cols.filter(c => rows.some(r => has(r[c])));
+      const onlyTime = rows.length && filled.every(c => /^(time|ts|timestamp|data|date)$/i.test(c.trim()));
+      S.files.push({ name: f.name, n: rows.length, err: onlyTime ? `só a coluna de horário tem dados (${cols.filter(c => !filled.includes(c)).join(", ") || "demais colunas"} vazia). Exporte em JSON ou inclua a coluna Document/Log Body` : "" });
       for (const r of rows) { const c = canonical(expandRow(r)); if (!has(c.requestId) && has(r.id) && (has(c.functionId) || "line" in r)) c.requestId = String(r.id); raw.push(c); }
     } catch (err) { S.files.push({ name: f.name, n: 0, err: err.message }); }
   }
@@ -562,7 +568,8 @@ async function load(files) {
   S.extra = m.extra;
   $("files").innerHTML = S.files.map(f => `<span class="file">${esc(f.name)} · ${f.err ? "erro: " + esc(f.err) : fmtN(f.n) + " linhas"}</span>`).join("");
   $("app").hidden = false; $("drop").hidden = true;
-  setStatus(`${fmtN(S.all.length)} requisições de ${S.files.length} arquivo(s): ${S.files.map(f => esc(f.name)).join(", ")}` +
+  const warn = S.files.filter(f => f.err).map(f => `<div style="color:var(--critical)">${esc(f.name)}: ${esc(f.err)}</div>`).join("");
+  setStatus(warn + `${fmtN(S.all.length)} requisições de ${S.files.length} arquivo(s): ${S.files.map(f => esc(f.name)).join(", ")}` +
     (m.extra.bots ? ` · ${fmtN(m.extra.bots)} eventos do Bot Manager cruzados` : "") +
     (m.extra.functions ? ` · ${fmtN(m.extra.functions)} logs de Functions cruzados` : "") +
     (m.extra.ignored ? ` · ${fmtN(m.extra.ignored)} linhas sem dados de requisição ignoradas` : ""));
