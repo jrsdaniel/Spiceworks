@@ -54,6 +54,13 @@ OP_ALIASES = {
 }
 
 HTTP_DATASET_CANDIDATES = ["httpEvents", "workloadEvents"]
+BOT_DATASET_CANDIDATES = ["botProtectionEvents", "botManagerEvents"]
+# Campos de agregação (só válidos com aggregate/groupBy) - nunca pedidos como coluna
+AGGREGATE_COLUMNS = {"avg", "count", "max", "min", "sum", "rate"}
+# Nome do campo de IP do cliente varia por dataset
+IP_FIELDS = ["remoteAddress", "remoteAddr", "clientIp", "clientAddress"]
+# Ações do Bot Manager que NÃO são bloqueio
+BOT_PASS_ACTIONS = {"", "-", "allow", "allowed", "pass", "monitor", "log", "none", "accept", "continue"}
 
 # Campos confirmados no console (usados se a introspection estiver desligada).
 FALLBACK_HTTP_FIELDS = [
@@ -74,8 +81,11 @@ ANALYSIS_FIELDS = [
     "geolocRegionName", "geolocAsn", "serverAddr", "sslProtocol",
     "wafBlock", "wafLearning", "wafMatch", "wafScore", "wafAttackFamily",
     "wafAttackAction", "wafEvheaders", "wafTotalBlocked", "wafTotalProcessed",
-    "debugLog", "stacktrace",
+    "debugLog", "stacktrace", "firewallFail", "originalStatus", "sslServerName", "solutionId",
 ]
+BOT_FIELDS = ["ts", "requestId", "host", "remoteAddr", "remoteAddress", "requestMethod", "requestUri", "action",
+              "botCategory", "botMode", "classified", "score", "matchedRules", "botCharacteristics",
+              "challengeSolved", "httpUserAgent", "geolocCountryName", "asn", "azionFingerprint", "logTag"]
 
 # Colunas padrão para saída em tabela.
 TABLE_COLUMNS = ["ts", "remoteAddress", "host", "requestMethod", "requestUri",
@@ -242,7 +252,7 @@ class Schema:
             columns = {}
             for c in obj.get("fields") or []:
                 ck, cn, cl = unwrap(c["type"])
-                if ck in ("SCALAR", "ENUM"):
+                if ck in ("SCALAR", "ENUM") and c["name"] not in AGGREGATE_COLUMNS and cn != "AggregateType":
                     columns[c["name"]] = cn + ("[]" if cl else "")
             _, ftype, _ = unwrap(args["filter"]["type"])
             order_enum = None
@@ -423,10 +433,22 @@ def parse_condition(expr: str, schema: Schema, dataset: str) -> tuple[str, objec
     return key, coerce_scalar(value, scalar)
 
 
+def range_names(schema: Schema, dataset: str, field: str) -> tuple[str, str]:
+    """Nomes dos dois campos do input de Range (normalmente begin/end)."""
+    if schema.available and dataset in schema.datasets:
+        t = schema.filter_ops(dataset).get(field, {}).get("Range")
+        if t:
+            fl = (schema.types.get(unwrap(t)[1]) or {}).get("inputFields") or []
+            if len(fl) >= 2:
+                return fl[0]["name"], fl[1]["name"]
+    return "begin", "end"
+
+
 def build_filter(schema: Schema, dataset: str, begin: dt.datetime, end: dt.datetime,
                  where: list[str], any_of: list[str]) -> list[dict]:
     """Retorna 1+ filtros. Se o schema não suportar 'or', gera um filtro por termo OR."""
-    base: dict = {"tsRange": {"begin": fmt_ts(begin), "end": fmt_ts(end)}}
+    rb, re_ = range_names(schema, dataset, "ts")
+    base: dict = {"tsRange": {rb: fmt_ts(begin), re_: fmt_ts(end)}}
     extra_and: dict = {}
     for w in where:
         k, v = parse_condition(w, schema, dataset)
@@ -473,6 +495,18 @@ def resolve_columns(schema: Schema, dataset: str, wanted: list[str] | None, quie
     return FALLBACK_HTTP_FIELDS if dataset == "httpEvents" else ["ts", "requestId"]
 
 
+class _RangeView:
+    """Acessa o tsRange como begin/end, independente do nome real dos campos."""
+    def __init__(self, d, kb, ke):
+        self.d, self.m = d, {"begin": kb, "end": ke}
+
+    def __getitem__(self, k):
+        return self.d[self.m[k]]
+
+    def __setitem__(self, k, v):
+        self.d[self.m[k]] = v
+
+
 def fetch(client: Client, schema: Schema, dataset: str, filters: list[dict], columns: list[str],
           max_rows: int, page_size: int, newest_first=True) -> list[dict]:
     if schema.available and dataset not in schema.datasets:
@@ -517,6 +551,8 @@ def fetch(client: Client, schema: Schema, dataset: str, filters: list[dict], col
             if lt is None:
                 break
             rng = flt["tsRange"]
+            kb, ke = list(rng)[:2]
+            rng = _RangeView(rng, kb, ke)
             if newest_first:
                 nxt = fmt_ts(lt)
                 if nxt == rng["end"] and new == 0:
@@ -652,6 +688,52 @@ def waf_detail(match) -> list[str]:
     return [short(re.sub(r'\s+', ' ', g.replace('"', '').strip()), 120) for g in groups]
 
 
+def bot_blocking(b: dict) -> bool:
+    return str(b.get("action") or "").strip().lower() not in BOT_PASS_ACTIONS
+
+
+def bot_reason(b: dict) -> str:
+    rules = b.get("matchedRules") or []
+    if isinstance(rules, str):
+        rules = [rules]
+    parts = [f"ação {b.get('action')}"]
+    for k, lbl in (("botCategory", "categoria"), ("classified", "classificação"), ("score", "score"), ("botMode", "modo")):
+        if truthy(b.get(k)):
+            parts.append(f"{lbl} {b.get(k)}")
+    if rules:
+        parts.append("regras " + ", ".join(map(str, rules[:5])))
+    return "Bot Manager: " + " · ".join(parts)
+
+
+def bot_to_row(b: dict) -> dict:
+    """Evento do Bot Manager sem evento HTTP correspondente -> linha no formato HTTP."""
+    r = {k: b.get(k) for k in ("ts", "requestId", "host", "requestMethod", "requestUri", "httpUserAgent",
+                                "geolocCountryName")}
+    r["remoteAddress"] = b.get("remoteAddress") or b.get("remoteAddr")
+    r["geolocAsn"] = b.get("asn")
+    r["_bot"] = b
+    return r
+
+
+def correlate_bots(http_rows: list[dict], bot_rows: list[dict], add_unmatched=True) -> list[dict]:
+    """Anexa o evento do Bot Manager (mesmo requestId) ao evento HTTP; bloqueios sem par viram linhas."""
+    by_id = {}
+    for b in bot_rows:
+        if b.get("requestId"):
+            prev = by_id.get(b["requestId"])
+            if prev is None or (bot_blocking(b) and not bot_blocking(prev)):
+                by_id[b["requestId"]] = b
+    seen = set()
+    for r in http_rows:
+        b = by_id.get(r.get("requestId"))
+        if b:
+            r["_bot"] = b
+            seen.add(r.get("requestId"))
+    if add_unmatched:
+        http_rows = http_rows + [bot_to_row(b) for rid, b in by_id.items() if rid not in seen and bot_blocking(b)]
+    return http_rows
+
+
 def classify(e: dict) -> tuple[str, str]:
     """Retorna (categoria, regra/motivo) para um evento HTTP."""
     status = as_int(e.get("status"))
@@ -660,25 +742,34 @@ def classify(e: dict) -> tuple[str, str]:
     fam = e.get("wafAttackFamily")
     fam_s = f" [{fam}]" if truthy(fam) else ""
     waf_blocked = truthy(e.get("wafBlock")) or (as_int(e.get("wafTotalBlocked")) or 0) > 0
+    extra = ""
+    if truthy(e.get("firewallFail")):
+        extra += f" · firewallFail={e.get('firewallFail')}"
+    ost = as_int(e.get("originalStatus"))
+    if ost is not None and status is not None and ost != status:
+        extra += f" · originalStatus={ost}"
     if waf_blocked:
-        return "WAF - bloqueado", f"regra(s) {rule_s}{fam_s}"
+        return "WAF - bloqueado", f"regra(s) {rule_s}{fam_s}{extra}"
+    bot = e.get("_bot")
+    if bot and bot_blocking(bot):
+        return f"Bot Manager - {bot.get('action')}", bot_reason(bot) + extra
     if status == 429:
-        return "Rate limit (429)", "Firewall: Set Rate Limit / limite por IP ou chave"
+        return "Rate limit (429)", "Firewall: Set Rate Limit / limite por IP ou chave" + extra
     if status == 444:
-        return "Firewall - Drop (444)", "Rules Engine do Firewall: Drop"
+        return "Firewall - Drop (444)", "Rules Engine do Firewall: Drop" + extra
     if status == 403:
         if rules:
-            return "WAF - bloqueado (403 c/ match)", f"regra(s) {rule_s}{fam_s}"
-        return "403 sem WAF (Firewall/Network List/Deny)", "Firewall Rules Engine: Deny / Network List / geo"
+            return "WAF - bloqueado (403 c/ match)", f"regra(s) {rule_s}{fam_s}{extra}"
+        return "403 sem WAF (Firewall/Network List/Deny)", "Firewall Rules Engine: Deny / Network List / geo" + extra
     if truthy(e.get("wafLearning")) and rules:
         return "WAF - learning (bloquearia)", f"regra(s) {rule_s}{fam_s}"
     if status is not None and 500 <= status <= 599:
         up = e.get("upstreamStatus")
         if truthy(up) and str(up) not in ("-",):
-            return f"Erro de origem ({status})", f"upstreamStatus={up} upstreamAddr={e.get('upstreamAddr','-')}"
-        return f"Erro na edge ({status})", "sem resposta da origem / timeout / Function"
+            return f"Erro de origem ({status})", f"upstreamStatus={up} upstreamAddr={e.get('upstreamAddr','-')}{extra}"
+        return f"Erro na edge ({status})", "sem resposta da origem / timeout / Function" + extra
     if status in (400, 401, 405, 406, 413, 414, 431):
-        return f"Recusado ({status})", "requisição inválida/autorização/tamanho"
+        return f"Recusado ({status})", "requisição inválida/autorização/tamanho" + extra
     if rules:
         return "WAF - match sem bloqueio", f"regra(s) {rule_s}{fam_s}"
     return "OK", "-"
@@ -874,6 +965,24 @@ def cmd_query(args):
     write_rows(rows, args.format, cols if args.format == "csv" else tcols, args.output, args.width)
 
 
+def adapt_conditions(schema: Schema, ds: str, conds: list[tuple[str, str]]) -> list[str] | None:
+    """Traduz as condições para os nomes de campo do dataset (ex.: remoteAddress -> remoteAddr)."""
+    if not schema.available:
+        return [c for _, c in conds]
+    ops = schema.filter_ops(ds)
+    out = []
+    for f, c in conds:
+        if f in IP_FIELDS:
+            alt = next((x for x in IP_FIELDS if x in ops), None)
+            if not alt:
+                return None
+            c, f = alt + c[len(f):], alt
+        if f not in ops:
+            return None
+        out.append(c)
+    return out
+
+
 def trace_conditions(args) -> list[tuple[str, str]]:
     """(campo_logico, condicao) a partir das opções do trace."""
     c = []
@@ -909,16 +1018,14 @@ def cmd_trace(args):
         datasets = args.datasets.split(",") if args.datasets else None
         if not datasets:
             if schema.available:
-                need = {f for f, _ in conds}
-                datasets = [ds for ds in sorted(schema.datasets)
-                            if need <= set(k for k in schema.filter_ops(ds))]
+                datasets = [ds for ds in sorted(schema.datasets) if adapt_conditions(schema, ds, conds) is not None]
                 datasets.sort(key=lambda d: d != schema.http_dataset)
             else:
                 datasets = [schema.http_dataset]
         results = {}
         for ds in datasets:
             try:
-                flt = build_filter(schema, ds, begin, end, [c for _, c in conds], [])
+                flt = build_filter(schema, ds, begin, end, adapt_conditions(schema, ds, conds) or [], [])
                 cols = resolve_columns(schema, ds, None)
                 rows = fetch(client, schema, ds, flt, cols, args.max, args.page_size)
             except (GraphQLError, SystemExit) as e:
@@ -928,6 +1035,10 @@ def cmd_trace(args):
                 results[ds] = rows
             log(f"[{ds}] {len(rows)} eventos")
 
+    bots = [b for d in BOT_DATASET_CANDIDATES for b in results.get(d, [])]
+    for ds_, rs in results.items():
+        if rs and "status" in rs[0] and bots:
+            correlate_bots(rs, bots, add_unmatched=False)
     if args.format in ("json", "jsonl"):
         write_rows([dict(r, _dataset=ds) for ds, rs in results.items() for r in rs], args.format, [], args.output)
         return
@@ -957,6 +1068,8 @@ def cmd_trace(args):
                 print(f"--- {r.get('ts')}  requestId={r.get('requestId','-')}"
                       + (f"  ⇒ {cat}: {why}" if cat else ""), file=out)
                 for k in sorted(r):
+                    if k.startswith("_"):
+                        continue
                     if truthy(r[k]) or k in ("status", "wafBlock"):
                         print(f"    {k:28s} {r[k]}", file=out)
                 for d in waf_detail(r.get("wafMatch")):
@@ -1009,7 +1122,40 @@ def fetch_http(client: Client, schema: Schema, begin, end, where: list[str], blo
             filters = build_filter(schema, ds, begin, end, where, any_of[:1])
         else:
             raise
-    return fetch(client, schema, ds, filters, cols, max_rows, page_size)
+    rows = fetch(client, schema, ds, filters, cols, max_rows, page_size)
+    return correlate_bots(rows, fetch_bots(client, schema, begin, end, where, max_rows, page_size), add_unmatched=blocks_only)
+
+
+def fetch_bots(client: Client, schema: Schema, begin, end, where: list[str], max_rows, page_size) -> list[dict]:
+    """Eventos do Bot Manager no mesmo período/filtros (campos de IP/ASN traduzidos)."""
+    if not schema.available:
+        return []
+    ds = next((d for d in BOT_DATASET_CANDIDATES if d in schema.datasets), None)
+    if not ds:
+        return []
+    ops = schema.filter_ops(ds)
+    ip_field = next((f for f in IP_FIELDS if f in ops), None)
+    bw = []
+    for w in where:
+        m = _COND.match(w)
+        if not m:
+            continue
+        f = m.group(1)
+        if f in IP_FIELDS and ip_field:
+            w = ip_field + w[len(f):]
+            f = ip_field
+        elif f == "geolocAsn" and "asn" in ops:
+            w = "asn" + w[len(f):]
+            f = "asn"
+        if f not in ops:
+            continue  # condição não se aplica ao dataset de bots (ex.: status)
+        bw.append(w)
+    try:
+        flt = build_filter(schema, ds, begin, end, bw, [])
+        return fetch(client, schema, ds, flt, resolve_columns(schema, ds, BOT_FIELDS, quiet=True), max_rows, page_size)
+    except (GraphQLError, SystemExit) as e:
+        log(f"[aviso] Bot Manager ({ds}) ignorado: {e}")
+        return []
 
 
 def cmd_blocks(args):
@@ -1105,8 +1251,9 @@ CATEGORY_GROUPS = [  # (prefixo da categoria, grupo exibido) - ordem fixa = cor 
     ("403 sem WAF", "Firewall / Network List (403)"),
     ("WAF - learning", "WAF learning / só match"),
     ("WAF - match", "WAF learning / só match"),
-    ("Firewall - Drop", "Drop (444)"),
-    ("Recusado", "Recusado (4xx)"),
+    ("Bot Manager", "Bot Manager"),
+    ("Firewall - Drop", "Drop / Recusado (4xx)"),
+    ("Recusado", "Drop / Recusado (4xx)"),
     ("Erro na edge", "Erro na edge (5xx)"),
     ("Erro de origem", "Erro de origem (5xx)"),
 ]
@@ -1127,6 +1274,10 @@ def enrich(e: dict) -> dict:
     r["_motivo"] = why
     r["_regras_waf"] = waf_rules(e.get("wafMatch"))
     r["_waf_detalhe"] = waf_detail(e.get("wafMatch"))
+    if "_bot" in r:
+        b = r.pop("_bot")
+        r["_bot_acao"] = b.get("action")
+        r["_bot_detalhe"] = {k: v for k, v in b.items() if v not in (None, "", [])}
     return r
 
 
@@ -1209,21 +1360,26 @@ class DashboardState:
             return {"results": {self.schema.http_dataset: [enrich(r) for r in rows[:500]]}}
         end = parse_time(q.get("until") or "now", utcnow())
         begin = parse_time(q.get("since") or "24h", end - dt.timedelta(hours=24))
-        need = {f for f, _ in conds}
-        datasets = [ds for ds in sorted(self.schema.datasets) if need <= set(self.schema.filter_ops(ds))] \
+        datasets = [ds for ds in sorted(self.schema.datasets) if adapt_conditions(self.schema, ds, conds) is not None] \
             if self.schema.available else [self.schema.http_dataset]
         datasets.sort(key=lambda d: d != self.schema.http_dataset)
         results, errors = {}, {}
         for ds in datasets:
             try:
-                flt = build_filter(self.schema, ds, begin, end, [c for _, c in conds], [])
+                flt = build_filter(self.schema, ds, begin, end, adapt_conditions(self.schema, ds, conds) or [], [])
                 rows = fetch(self.client, self.schema, ds, flt, resolve_columns(self.schema, ds, None, quiet=True),
                              500 if rid else 2000, self.args.page_size)
             except (GraphQLError, SystemExit) as e:
                 errors[ds] = str(e)
                 continue
             if rows:
-                results[ds] = [enrich(r) if "status" in r else r for r in rows]
+                results[ds] = rows
+        bots = [b for d in BOT_DATASET_CANDIDATES for b in results.get(d, [])]
+        http = results.get(self.schema.http_dataset)
+        if http is not None:
+            correlate_bots(http, bots, add_unmatched=False)
+        for d, rows in results.items():
+            results[d] = [enrich(r) if "status" in r else r for r in rows]
         return {"results": results, "errors": errors}
 
 

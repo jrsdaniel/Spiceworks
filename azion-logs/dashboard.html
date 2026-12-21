@@ -197,6 +197,7 @@ a.rid:hover { text-decoration: underline; }
     <section class="panel"><h2>País / ASN</h2><div id="rkGeo"></div></section>
     <section class="panel"><h2>User-Agents</h2><div id="rkUa"></div></section>
     <section class="panel"><h2>Status HTTP</h2><div id="rkStatus"></div></section>
+    <section class="panel"><h2>Bot Manager (ação · categoria)</h2><div id="rkBot"></div></section>
   </div>
 
   <section class="panel">
@@ -295,7 +296,7 @@ $("auto").onchange = () => { clearInterval(S.timer); if ($("auto").checked) S.ti
 // ---------------------------------------------------------------- filtros cruzados (no navegador)
 const CHIP_FIELDS = {
   _grupo: "Categoria", remoteAddress: "IP", host: "Host", _regra: "Regra WAF", requestUri: "URI",
-  configurationId: "Edge App", _geo: "País/ASN", httpUserAgent: "User-Agent", status: "Status", _cross: "IP×Host×Regra",
+  configurationId: "Edge App", _botk: "Bot", _geo: "País/ASN", httpUserAgent: "User-Agent", status: "Status", _cross: "IP×Host×Regra",
 };
 function addChip(field, value) {
   if (S.chips.some(c => c.field === field && c.value === value)) return;
@@ -306,9 +307,11 @@ function chipMatch(e, c) {
     case "_regra": return (e._regras_waf || []).includes(c.value);
     case "_geo": return geoKey(e) === c.value;
     case "_cross": return crossKey(e) === c.value;
+    case "_botk": return !!e._bot_acao && botKey(e) === c.value;
     default: return String(e[c.field] ?? "-") === c.value;
   }
 }
+const botKey = e => `${e._bot_acao || "-"} · ${(e._bot_detalhe || {}).botCategory || "-"}`;
 const geoKey = e => `${e.geolocCountryName || "-"} · ${e.geolocAsn || "-"}`;
 const reasonKey = e => (e._regras_waf && e._regras_waf.length) ? "WAF " + e._regras_waf.join(",") : e._grupo;
 const crossKey = e => `${e.remoteAddress || "-"} → ${e.host || "-"} → ${reasonKey(e)}`;
@@ -483,6 +486,7 @@ function renderRanks() {
   rankTable($("rkGeo"), countBy(ev, geoKey), "_geo");
   rankTable($("rkUa"), countBy(ev, e => e.httpUserAgent || "-"), "httpUserAgent");
   rankTable($("rkStatus"), countBy(ev, e => String(e.status ?? "-")), "status");
+  rankTable($("rkBot"), countBy(ev.filter(e => e._bot_acao), botKey), "_botk");
 }
 
 const EV_COLS = [["ts", "Data/hora (UTC)"], ["remoteAddress", "IP"], ["host", "Host"], ["requestMethod", "Método"], ["requestUri", "URI"],
@@ -523,6 +527,7 @@ async function openDetail(rid) {
   $("dwTitle").textContent = `Request ${rid}`;
   dw.classList.add("open");
   const head = e => !e ? "" : `<div class="verdict" style="border-left-color:${groupColor(e._grupo)}"><strong>${esc(e._grupo)}</strong> — ${esc(e._categoria)}<br>${esc(e._motivo)}</div>
+    ${e._bot_detalhe ? `<div class="ds-title">Bot Manager (mesmo Request ID)</div>` + kv(e._bot_detalhe) : ""}
     ${(e._waf_detalhe || []).length ? `<div class="ds-title">WAF match (regra, zona, valor)</div>` + e._waf_detalhe.map(d => `<div class="mono">${esc(d)}</div>`).join("") : ""}
     <div class="actions">
       <button type="button" data-f="remoteAddress" data-v="${esc(e.remoteAddress)}">Filtrar IP ${esc(e.remoteAddress)}</button>
@@ -531,13 +536,14 @@ async function openDetail(rid) {
       ${(e._regras_waf || []).map(r => `<button type="button" data-f="_regra" data-v="${esc(r)}">Filtrar regra ${esc(r)}</button>`).join("")}
       <button type="button" data-trace-ip="${esc(e.remoteAddress)}">Rastrear tudo deste IP (24 h)</button>
     </div>`;
-  body.innerHTML = head(local) + (local ? `<div class="ds-title">Evento HTTP</div>` + kv(local) : "") + `<div id="traceOut" class="status">Buscando o Request ID em todos os datasets…</div>`;
+  body.innerHTML = head(local) + (local && local.status != null ? `<div class="ds-title">Evento HTTP</div>` + kv(local) : "") + `<div id="traceOut" class="status">Buscando o Request ID em todos os datasets…</div>`;
   bindDrawerActions();
   try {
     const t = await api("/api/trace", { requestId: rid, since: S.meta.offline ? "3650d" : "7d" });
     let html = "";
     for (const [ds, rows] of Object.entries(t.results)) {
       if (ds === S.meta.httpDataset && local && rows.length === 1) continue;
+      if (local && local._bot_detalhe && rows.length === 1 && rows[0].action !== undefined) continue;
       html += `<div class="ds-title">${esc(ds)} (${rows.length})</div>` + rows.map(r => (r._grupo && !local ? head(r) : "") + kv(r)).join("<hr style='border:0;border-top:1px solid var(--border)'>");
     }
     const errs = Object.entries(t.errors || {}).map(([d, m]) => `${esc(d)}: ${esc(m)}`).join("<br>");

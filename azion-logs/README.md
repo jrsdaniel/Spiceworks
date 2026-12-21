@@ -89,6 +89,9 @@ Como cada evento é classificado:
 | Firewall - Drop (444) | status 444 |
 | 403 sem WAF | 403 sem match de WAF → Firewall Rules Engine (Deny), Network List, geobloqueio |
 | Erro de origem / edge (5xx) | 5xx com ou sem `upstreamStatus` |
+| Bot Manager - <ação> | evento em `botProtectionEvents` com o mesmo Request ID e ação diferente de allow/monitor |
+
+> O motivo também mostra `firewallFail` e `originalStatus` quando vêm preenchidos.
 
 > Dica: uma regra WAF que dispara para **muitos IPs diferentes** em hosts legítimos costuma ser falso positivo, e vale avaliar uma exceção para regra + path. Poucos IPs costuma indicar ataque real.
 
