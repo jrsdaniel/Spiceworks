@@ -238,6 +238,22 @@ function flatten(obj, prefix = "", out = {}) {
   return out;
 }
 const USED = new Map(); // canônico -> conjunto de nomes originais
+// Algumas exportações do console trazem tudo numa coluna só (JSON ou "campo: valor").
+function expandRow(row) {
+  const out = Object.assign({}, row);
+  for (const [k, v] of Object.entries(row)) {
+    if (typeof v !== "string" || v.length < 8) continue;
+    const t = v.trim();
+    if (/^[\[{]/.test(t)) {
+      try { const o = JSON.parse(t); if (o && typeof o === "object") { for (const [kk, vv] of Object.entries(flatten(Array.isArray(o) ? o[0] || {} : o))) if (!(kk in out)) out[kk] = vv; continue; } } catch (e) {}
+    }
+    const re = /(?:^|[\s,;|{])"?([A-Za-z_][\w.]{1,40})"?\s*[:=]\s*("([^"]*)"|[^\s,;|}]*)/g;
+    let m, n = 0; const kv = {};
+    while ((m = re.exec(t))) { kv[m[1]] = m[3] ?? m[2]; n++; }
+    if (n >= 3) for (const [kk, vv] of Object.entries(kv)) if (!(kk in out)) out[kk] = vv;
+  }
+  return out;
+}
 function canonical(row) {
   const out = { _raw: row };
   for (const [k, v] of Object.entries(row)) {
@@ -441,7 +457,7 @@ async function load(files) {
     try {
       const rows = await readFile(f);
       S.files.push({ name: f.name, n: rows.length });
-      for (const r of rows) raw.push(canonical(r));
+      for (const r of rows) raw.push(canonical(expandRow(r)));
     } catch (err) { S.files.push({ name: f.name, n: 0, err: err.message }); }
   }
   HAS_UPSTREAM_FIELD = USED.has("upstreamAddr");
