@@ -219,6 +219,7 @@ const ALIASES = {
   upstreamConnectTime: ["upstreamconnecttime", "upstreamconnecttimestr"],
   upstreamHeaderTime: ["upstreamheadertime"],
   stacktrace: ["stacktrace", "stack_trace"],
+  debugLog: ["debuglog"], bytesSent: ["bytessent"],
   upstreamBytesSent: ["upstreambytessent"], upstreamBytesReceived: ["upstreambytesreceived"],
   requestMethod: ["requestmethod", "method"],
   requestUri: ["requesturi", "uri", "path", "url"],
@@ -369,12 +370,12 @@ function parseStack(v) {
   let o = v;
   if (typeof v === "string") {
     try { o = JSON.parse(v); } catch (e) {
-      o = {}; for (const m of v.matchAll(/"?([A-Z][A-Z0-9_]+)"?\s*:\s*\[([^\]]*)\]/g)) o[m[1]] = [...m[2].matchAll(/"([^"]*)"/g)].map(x => x[1]);
+      o = {}; for (const m of v.matchAll(/"?([A-Za-z][A-Za-z0-9_]+)"?\s*:\s*\[([^\]]*)\]/g)) o[m[1]] = [...m[2].matchAll(/"([^"]*)"/g)].map(x => x[1]);
     }
   }
   if (!o || typeof o !== "object" || Array.isArray(o)) return null;
   const out = {};
-  for (const [k, list] of Object.entries(o)) { const arr = [].concat(list).map(String).filter(Boolean); if (arr.length) out[k] = arr; }
+  for (let [k, list] of Object.entries(o)) { k = k.toUpperCase(); const arr = [].concat(list).map(String).filter(Boolean); if (arr.length) out[k] = arr; }
   return Object.keys(out).length ? out : null;
 }
 function analyze(e) {
@@ -539,38 +540,43 @@ function renderFieldMap() {
 }
 
 // colar "More Details"
+// rótulos do painel "More Details" (ex.: "Upstream Addr", "Stack Trace") -> nome do campo
+const DETAIL_FIELDS = ("bytesSent configurationId debugLog firewallFail geolocAsn geolocCountryName geolocRegionName host httpReferer httpUserAgent " +
+  "originalStatus proxyStatus remoteAddress remotePort requestId requestLength requestMethod requestTime requestUri scheme sentHttpContentType " +
+  "serverAddr serverPort serverProtocol sessionid solutionId sslCipher sslProtocol sslServerName status stacktrace ts time upstreamAddr " +
+  "upstreamBytesReceived upstreamBytesSent upstreamCacheStatus upstreamConnectTime upstreamHeaderTime upstreamResponseTime upstreamStatus " +
+  "virtualhostId wafAttackAction wafAttackFamily wafBlock wafEvheaders wafLearning wafMatch wafScore wafTotalBlocked wafTotalProcessed").split(" ");
+const DETAIL_KEY = Object.fromEntries(DETAIL_FIELDS.map(f => [norm(f), f]));
+const detailKey = label => { const n = norm(label); return n.length > 1 ? (DETAIL_KEY[n] || (ALIAS_LOOKUP[n] && n.length > 3 ? ALIAS_LOOKUP[n] : null)) : null; };
 function parseDetails(text) {
   text = text.replace(/\r/g, "").trim();
   if (!text) return [];
   if (/^[\[{]/.test(text)) { try { return parseJSON(text); } catch (e) {} }
-  // separa várias requisições: cada uma tem um requestId
-  const out = [];
-  let cur = {}, stackBuf = null, depth = 0;
+  const lines = text.split("\n").map(l => l.trim()).filter(Boolean);
+  const out = []; let cur = {};
   const flush = () => { if (Object.keys(cur).length) out.push(cur); cur = {}; };
-  const lines = text.split("\n");
+  const set = (k, v) => { if (k === "requestId" && cur.requestId && cur.requestId !== v) flush(); cur[k] = v; };
+  const readJson = (first, i) => {   // junta linhas até fechar chaves/colchetes
+    let buf = first, depth = (first.match(/[\[{]/g) || []).length - (first.match(/[\]}]/g) || []).length;
+    while (depth > 0 && i + 1 < lines.length) { const l = lines[++i]; buf += "\n" + l; depth += (l.match(/[\[{]/g) || []).length - (l.match(/[\]}]/g) || []).length; }
+    return [buf, i];
+  };
   for (let i = 0; i < lines.length; i++) {
-    let line = lines[i];
-    if (stackBuf != null) {
-      stackBuf += "\n" + line; depth += (line.match(/[\[{]/g) || []).length - (line.match(/[\]}]/g) || []).length;
-      if (depth <= 0) { cur.stacktrace = stackBuf; stackBuf = null; }
-      continue;
+    const line = lines[i];
+    if (line.includes(" | ") && /:\s/.test(line)) { const r = expandRow({ body: line }); delete r.body; for (const [k, v] of Object.entries(r)) set(k, v); continue; }
+    let key = null, val = null;
+    const m = line.match(/^"?([A-Za-z][\w .]*?)"?\s*(?:\t+|:\s+|\s{2,})(.+)$/);
+    if (m && detailKey(m[1])) { key = detailKey(m[1]); val = m[2]; }
+    else if (detailKey(line)) {
+      key = detailKey(line);
+      const nxt = lines[i + 1];
+      if (nxt == null || (detailKey(nxt) && !/^[\[{]/.test(nxt))) val = "";   // campo sem valor
+      else val = lines[++i];
     }
-    line = line.trim(); if (!line) continue;
-    if (line.includes(" | ") && /:\s/.test(line)) { const r = expandRow({ body: line }); delete r.body; if (r.requestId && cur.requestId) flush(); Object.assign(cur, r); continue; }
-    let m = line.match(/^"?([a-zA-Z][\w.]*)"?\s*(?:\t+|:\s*|\s{2,})(.*)$/);
-    let key, val;
-    if (m && m[2] !== "") { key = m[1]; val = m[2]; }
-    else if (/^[a-zA-Z][\w.]*$/.test(line) && i + 1 < lines.length) { key = line; val = lines[++i].trim(); }
-    else continue;
-    if (/^stack_?trace$/i.test(key)) {
-      if (/^[\[{]/.test(val)) { depth = (val.match(/[\[{]/g) || []).length - (val.match(/[\]}]/g) || []).length; if (depth <= 0) cur.stacktrace = val; else stackBuf = val; }
-      else cur.stacktrace = val;
-      continue;
-    }
-    if (key === "requestId" && cur.requestId) flush();
-    cur[key] = val.replace(/^"|"$/g, "");
+    if (!key) continue;   // títulos de seção, ícones etc.
+    if (/^[\[{]/.test(val)) [val, i] = readJson(val, i);
+    set(key, val.replace(/^"|"$/g, ""));
   }
-  if (stackBuf != null) cur.stacktrace = stackBuf;
   flush();
   return out;
 }
@@ -759,6 +765,7 @@ function openDetail(e) {
     </div>
     ${e._stack ? `<div class="ds-title">Stacktrace: regras executadas, por fase</div>` + Object.entries(e._stack).map(([ph, list]) => `<div style="margin:4px 0"><strong>${esc(phaseLbl(ph))}</strong> <span class="help">(${esc(ph)})</span><ul class="rules">${list.map(r => `<li>${esc(r)}</li>`).join("")}</ul></div>`).join("") + `<p class="help">O stacktrace lista as regras cujos critérios bateram e cujos comportamentos rodaram. Uma regra de rate limit aparecer aqui não quer dizer que ela bloqueou: confira o status e se houve tráfego ao origin.</p>`
       : `<p class="help">Sem stacktrace para esta requisição. Copie o "More Details" dela no console e cole no painel "Colar More Details".</p>`}
+    <div class="ds-title">Debug Log</div>${has(e.debugLog) ? `<pre class="mono" style="white-space:pre-wrap;background:var(--surface-2);padding:8px;border-radius:6px;margin:0">${esc(e.debugLog)}</pre>` : `<p class="help">Vazio ("-"). O Debug Log só é preenchido quando <b>Debug Rules</b> está ativo na Edge Application / Edge Firewall.</p>`}
     <div class="ds-title">Regras aplicadas</div><ul class="rules">${e._applied.map(a => `<li>${esc(a)}</li>`).join("")}</ul>
     <div class="actions">
       <button type="button" data-f="remoteAddress" data-v="${esc(e.remoteAddress ?? "-")}">Filtrar este IP (${fmtN(others.length + 1)} req.)</button>
