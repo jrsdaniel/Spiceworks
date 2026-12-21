@@ -132,7 +132,8 @@ def fmt_ts(t: dt.datetime) -> str:
 # Como a API quer as datas do filtro. Detectado/salvo pelo comando `doctor`.
 TS_STYLES = {"iso": "%Y-%m-%dT%H:%M:%S", "isoz": "%Y-%m-%dT%H:%M:%SZ", "space": "%Y-%m-%d %H:%M:%S",
              "isoms": "%Y-%m-%dT%H:%M:%S.000Z"}
-API_TS = {"style": "iso", "shift_hours": 0, "max_fields": 30, "url": None, "http_dataset": None, "client_id": None}
+API_TS = {"style": "iso", "shift_hours": 0, "max_fields": 30, "url": None, "http_dataset": None, "client_id": None,
+          "api_version": None}
 
 
 def api_ts(t: dt.datetime, shift=True) -> str:
@@ -152,6 +153,8 @@ def load_config():
             API_TS.update(json.load(f).get("api_ts", {}))
     except (OSError, ValueError):
         pass
+    if os.environ.get("AZION_API_VERSION"):
+        API_TS["api_version"] = os.environ["AZION_API_VERSION"]
     if os.environ.get("AZION_CLIENT_ID"):
         API_TS["client_id"] = os.environ["AZION_CLIENT_ID"]
     if os.environ.get("AZION_TS_STYLE"):
@@ -183,11 +186,17 @@ class GraphQLError(Exception):
 
 
 class Client:
-    def __init__(self, token: str, url: str | None, timeout: int = 60, verbose=False):
+    def __init__(self, token: str, url: str | None, timeout: int = 60, verbose=False, version="auto"):
         self.token = token
+        # Contas "API v3" precisam de "application/json; version=3" (é o que o console envia)
+        self.version = API_TS.get("api_version") if version == "auto" else version
         self.urls = [url] if url else list(DEFAULT_URLS)
         self.timeout = timeout
         self.verbose = verbose
+
+    @property
+    def mime(self) -> str:
+        return f"application/json; version={self.version}" if self.version else "application/json"
 
     def execute(self, query: str) -> dict:
         if self.verbose:
@@ -197,8 +206,8 @@ class Client:
         for url in list(self.urls):
             for attempt in range(5):
                 req = urllib.request.Request(url, data=body, method="POST", headers={
-                    "Content-Type": "application/json",
-                    "Accept": "application/json",
+                    "Content-Type": self.mime,
+                    "Accept": self.mime,
                     "Authorization": f"Token {self.token}",
                     "User-Agent": "azion-logs-cli/1.0",
                 })
@@ -359,7 +368,7 @@ def load_schema(client: Client | None, refresh=False, disabled=False) -> Schema:
         return Schema(None)
     os.makedirs(CACHE_DIR, exist_ok=True)
     import hashlib
-    key = hashlib.sha1((client.urls[0] if len(client.urls) == 1 else "default").encode()).hexdigest()[:10]
+    key = hashlib.sha1(((client.urls[0] if len(client.urls) == 1 else "default") + "|" + str(client.version)).encode()).hexdigest()[:10]
     path = os.path.join(CACHE_DIR, f"schema-{key}.json")
     if not refresh and os.path.exists(path) and time.time() - os.path.getmtime(path) < 86400:
         with open(path) as f:
@@ -1043,10 +1052,15 @@ def cmd_doctor(args):
                ("últimas 24 h", now - dt.timedelta(hours=24), now),
                ("-2 d até +1 d", now - dt.timedelta(days=2), now + dt.timedelta(days=1))]
 
-    print("\n1) Endpoints e datasets com eventos HTTP:")
+    print("\n1) Endpoints, versão da API e datasets com eventos HTTP:")
     found = None
-    for url in urls:
-        client = Client(token, url, verbose=args.verbose)
+    versions = [API_TS.get("api_version") or "3", None] if not args.api_version else [args.api_version]
+    versions = list(dict.fromkeys(versions))
+    combos = [(u, v) for u in urls for v in versions]
+    for url, ver in combos:
+        if found:
+            break
+        client = Client(token, url, verbose=args.verbose, version=ver)
         try:
             raw = client.execute(INTROSPECTION)
         except (GraphQLError, SystemExit) as e:
@@ -1054,7 +1068,7 @@ def cmd_doctor(args):
             continue
         sch = Schema(raw)
         cands = list(dict.fromkeys(HTTP_DATASET_CANDIDATES + [sch.http_dataset]))
-        print(f"   {url}")
+        print(f"   {url}  (Accept: {client.mime})")
         for ds in cands:
             rb, re_ = range_names(sch, ds, "ts") if ds in sch.datasets else ("begin", "end")
             for label, b, e in windows:
@@ -1074,10 +1088,11 @@ def cmd_doctor(args):
                       + (f" · mais recente ts={rows[0].get('ts')} host={rows[0].get('host')}" if rows else ""))
                 if rows and not found:
                     found = (url, client, sch, ds, rb, re_)
+                    API_TS["api_version"] = ver
                 if rows:
                     break
     if not found:
-        found = sweep_datasets(token, urls, now, args.verbose)
+        found = sweep_datasets(token, urls, now, args.verbose, versions[0])
     if not found:
         print("\n   Nenhum endpoint/dataset retornou eventos HTTP com este token.")
         print("   • Confira se o token é da mesma conta (cliente) que você vê no console.")
@@ -1129,7 +1144,7 @@ def cmd_doctor(args):
     API_TS["skip_fields"] = skipped
     API_TS["max_fields"] = limit_ok
     save_config()
-    print(f"\n   Ajustes salvos em {config_path()}:\n   endpoint={url}  dataset={ds}  clientId={API_TS.get('client_id') or '-'}  formato={style_ok}  "
+    print(f"\n   Ajustes salvos em {config_path()}:\n   endpoint={url}  versão={API_TS.get('api_version') or '-'}  dataset={ds}  clientId={API_TS.get('client_id') or '-'}  formato={style_ok}  "
           f"deslocamento={shift:+g} h  máx. campos={limit_ok}")
 
     sb = lambda t: t + dt.timedelta(hours=shift)
@@ -1161,13 +1176,13 @@ def cmd_doctor(args):
     print("\nPronto. Os outros comandos e o dashboard já usam esses ajustes.")
 
 
-def sweep_datasets(token, urls, now, verbose=False):
+def sweep_datasets(token, urls, now, verbose=False, version=None):
     """Procura dados em qualquer dataset (para descobrir a conta/clientId do token) e,
     achando um clientId, tenta o dataset HTTP filtrando por ele."""
     print("\n   Procurando dados em TODOS os datasets (últimos 3 dias), para identificar a conta do token:")
     client_ids = collections.Counter()
     for url in urls:
-        client = Client(token, url, verbose=verbose)
+        client = Client(token, url, verbose=verbose, version=version)
         try:
             sch = Schema(client.execute(INTROSPECTION))
         except (GraphQLError, SystemExit):
@@ -1884,6 +1899,7 @@ in: "status in 403,429".  range: "status range 400..499".""")
 
     sp = sub.add_parser("doctor", help="Diagnóstico: conexão, fuso/formato de data, volume e hosts")
     sp.add_argument("--host", help="Host para verificar (ex.: share.linx.com.br)")
+    sp.add_argument("--api-version", help="Força a versão no Accept (ex.: 3). Padrão: testa 3 e sem versão")
     sp.add_argument("--client-id", help="Client ID da conta (console: menu da conta → Account Settings)")
     sp.set_defaults(func=cmd_doctor)
 

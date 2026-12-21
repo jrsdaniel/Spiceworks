@@ -30,6 +30,8 @@ python3 azion_logs.py doctor --host share.linx.com.br --client-id SEU_CLIENT_ID
 
 O `doctor` testa **os dois endpoints da Azion** (o novo `api.azion.com/v4`, com `workloadEvents`, e o antigo `api.azionapi.net`, com `httpEvents`) em várias janelas de tempo e escolhe o que tem eventos. Depois descobre o **formato e o fuso de data**, mede o **limite de campos por consulta** e salva tudo em `~/.cache/azion_logs/config.json`; todos os comandos passam a usar esses ajustes. Por fim mostra os hosts mais frequentes e verifica se o host informado existe, pelo nome exato e por parte dele.
 
+**Contas "API v3"** (veja em *Account Settings*) precisam do cabeçalho `Accept: application/json; version=3`, o mesmo que o console envia. Sem ele, a API responde normalmente, mas vazio. O `doctor` testa com e sem a versão e salva a que trouxer dados (para forçar: `export AZION_API_VERSION=3`).
+
 O **Client ID** fica no console, em *menu da conta → Account Settings*. Se o seu usuário enxerga mais de uma conta, a API pode devolver vazio sem ele. O `doctor` salva o Client ID e os outros comandos passam a filtrar por ele (também dá para usar `export AZION_CLIENT_ID=...`).
 
 Se nenhum endpoint trouxer eventos, descubra o que o console usa: na tela Real-Time Events, abra as ferramentas do navegador (F12) → aba **Rede/Network** → filtre por `graphql` → faça uma consulta no console → veja a URL chamada e o nome do dataset na query.
